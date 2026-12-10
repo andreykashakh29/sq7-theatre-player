@@ -1,0 +1,7 @@
+PySide6-Essentials>=6.6
+numpy>=1.24
+soundfile>=0.12
+sounddevice>=0.4.6
+soxr
+mido
+python-rtmidi

@@ -1,0 +1,84 @@
+name: Сборка для Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Установка библиотек
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Версия
+        run: |
+          $v = python -c "from app.config import VERSION; print(VERSION.split()[0])"
+          $ver = "$v.${{ github.run_number }}"
+          echo "VER=$ver" >> $env:GITHUB_ENV
+          echo "Версия: $ver"
+
+      - name: Самопроверка (исходники)
+        run: |
+          python main.py --selftest selftest-src.txt
+          $code = $LASTEXITCODE
+          Get-Content selftest-src.txt -Encoding UTF8
+          if ($code -ne 0) { exit 1 }
+
+      - name: Сборка exe (PyInstaller)
+        run: |
+          pyinstaller --noconfirm --windowed --name "SQ7 Theatre Player" `
+            --collect-all _sounddevice_data --collect-all _soundfile_data `
+            main.py
+
+      - name: Самопроверка готового exe
+        run: |
+          $out = Join-Path $PWD "selftest-exe.txt"
+          $p = Start-Process -FilePath "dist\SQ7 Theatre Player\SQ7 Theatre Player.exe" `
+                 -ArgumentList "--selftest", "`"$out`"" -Wait -PassThru
+          if (Test-Path $out) { Get-Content $out -Encoding UTF8 } else { echo "файл самопроверки не создан" }
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path $out -Pattern "RESULT: OK" -Quiet)) { exit 1 }
+
+      - name: Переносная версия (zip)
+        run: Compress-Archive -Path "dist\SQ7 Theatre Player" -DestinationPath "SQ7-Theatre-Player-portable-$env:VER.zip"
+
+      - name: Установщик (Inno Setup)
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VER" installer\setup.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SQ7-Theatre-Player-${{ env.VER }}
+          path: |
+            installer/Output/*.exe
+            SQ7-Theatre-Player-portable-*.zip
+
+      - name: Выпуск (Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VER }}
+          name: SQ7 Theatre Player ${{ env.VER }}
+          make_latest: true
+          body: |
+            Автоматическая сборка из ветки main.
+            **SQ7-Theatre-Player-Setup** — установщик (рекомендуется).
+            **portable.zip** — переносная версия без установки.
+            Изменения: ${{ github.event.head_commit.message }}
+          files: |
+            installer/Output/*.exe
+            SQ7-Theatre-Player-portable-*.zip
