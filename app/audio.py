@@ -206,6 +206,8 @@ class Deck:
         self.peak = 0.0
         self.ended = False
         self._cur = 0.0
+        self.fs_total = 0          # плавное затухание по команде (кадров всего / осталось)
+        self.fs_left = 0
 
     # все методы ниже вызываются под замком движка
     def load(self, data, uid, in_s, out_s, norm, fade_sec):
@@ -245,6 +247,15 @@ class Deck:
             out *= ramp[:, None]
         else:
             out *= target
+        if self.fs_total > 0:          # затухание по клавише F / кнопке
+            a = self.fs_left / self.fs_total
+            b = max(0, self.fs_left - n) / self.fs_total
+            out *= np.linspace(a, b, n, dtype=np.float32)[:, None]
+            self.fs_left = max(0, self.fs_left - n)
+            if self.fs_left == 0:
+                self.fs_total = 0
+                self.playing = self.pausing = False
+                self._cur = 0.0
         self._cur = target
         self.pos = end
         self.peak = float(np.abs(out).max()) if cnt else 0.0
@@ -450,6 +461,16 @@ class Engine:
             if d.pos >= d.out_f:
                 d.pos = d.in_f
             d.playing, d.pausing, d._cur = True, False, 0.0
+            d.fs_total = d.fs_left = 0
+
+    def fade_out(self, deck, seconds):
+        """Плавно увести пост в тишину и остановить (позиция сохраняется)."""
+        with self.lock:
+            d = self.decks[deck]
+            if d.playing and not d.pausing and d.fs_total == 0:
+                d.fs_total = d.fs_left = max(1, int(seconds * self.sr))
+                return True
+        return False
 
     def pause(self, deck):
         with self.lock:
@@ -464,6 +485,7 @@ class Engine:
                 return None
             if d.playing and not d.pausing:
                 d.pausing = True
+                d.fs_total = d.fs_left = 0
                 return "pause"
         self.play(deck)
         return "play"
@@ -473,6 +495,7 @@ class Engine:
             d = self.decks[deck]
             d.playing = d.pausing = False
             d._cur = 0.0
+            d.fs_total = d.fs_left = 0
             if rewind:
                 d.pos = d.in_f
 
@@ -489,6 +512,7 @@ class Engine:
             d.pos = int(max(0, min(len(d.data) - 1, sec * self.sr)))
             if play:
                 d.playing, d.pausing, d._cur = True, False, 0.0
+                d.fs_total = d.fs_left = 0
 
     def set_param(self, deck, **kw):
         with self.lock:
@@ -505,5 +529,6 @@ class Engine:
     def snapshot(self, deck):
         d = self.decks[deck]
         return {"uid": d.uid, "pos": d.pos / self.sr, "playing": d.playing and not d.pausing,
+                "fading": d.fs_total > 0,
                 "loaded": d.data is not None, "out": d.out_f / self.sr, "in": d.in_f / self.sr,
                 "peak": d.peak, "dur": (len(d.data) / self.sr) if d.data is not None else 0.0}

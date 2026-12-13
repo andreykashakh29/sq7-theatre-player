@@ -35,7 +35,7 @@ class WaveformView(QWidget):
         self.pos = 0.0
         self.title = ""
         self._cache = None
-        self.setMinimumHeight(130)
+        self.setMinimumHeight(110)
         self.setCursor(Qt.CrossCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
@@ -114,7 +114,8 @@ class WaveformView(QWidget):
         p.drawText(QRectF(10, 2, r.width() - 20, head_h), Qt.AlignVCenter | Qt.AlignLeft, self.title)
         p.drawText(QRectF(10, 2, r.width() - 20, head_h), Qt.AlignVCenter | Qt.AlignRight,
                    f"IN {fmt(self.in_s)} · OUT {fmt(self.out_s)}")
-        top, h = head_h + 2, r.height() - head_h - 6
+        ruler_h = 14
+        top, h = head_h + 2, r.height() - head_h - 6 - ruler_h
         if self._cache is None or self._cache[0] != (r.width(), r.height()):
             self._cache = ((r.width(), r.height()), self._polys(top, h))
         p.setPen(Qt.NoPen)
@@ -135,6 +136,21 @@ class WaveformView(QWidget):
         p.drawLine(QPointF(xi, top), QPointF(xi, top + h))
         p.setPen(QPen(QColor("#F87171"), 2))
         p.drawLine(QPointF(xo, top), QPointF(xo, top + h))
+        # шкала времени под волной
+        step = next((x for x in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if self.dur / x <= 12), 1200)
+        f.setBold(False)
+        f.setPointSizeF(7.5)
+        p.setFont(f)
+        yb = top + h
+        t = 0
+        while t <= self.dur + 1e-6:
+            x = self._x(t)
+            p.setPen(QPen(QColor("#4B5363"), 1))
+            p.drawLine(QPointF(x, yb), QPointF(x, yb + 4))
+            p.setPen(QColor("#8B93A3"))
+            if x < r.width() - 30:
+                p.drawText(QPointF(x + 3, yb + 12), fmt(t))
+            t += step
         p.setPen(QPen(QColor("#FFFFFF"), 2))
         p.drawLine(QPointF(xp, 0), QPointF(xp, r.height()))
 
@@ -152,7 +168,12 @@ class WaveformView(QWidget):
             self.seekRequested.emit(sec)
 
 
+POST_NAME = {"A": "1 пост", "B": "2 пост"}
+POST_SHORT = {"A": "П1", "B": "П2"}
+
+
 class DeckWidget(QFrame):
+    """Пост: крупный обратный отсчёт, прогресс, Mute/Solo/громкость и волна дорожки."""
     muteToggled = Signal(bool)
     soloToggled = Signal(bool)
     gainChanged = Signal(float)
@@ -161,66 +182,85 @@ class DeckWidget(QFrame):
     def __init__(self, deck, parent=None):
         super().__init__(parent)
         self.deck = deck
-        c = DECK_COLORS[deck]
+        c = self.c = DECK_COLORS[deck]
         self.setObjectName("deck")
-        self.setStyleSheet(f"#deck{{background:#12151B;border:1px solid #262B35;border-radius:10px}}")
+        self.setStyleSheet("#deck{background:#12151B;border:1px solid #262B35;border-radius:10px}")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 6, 0)
         lay.setSpacing(0)
         left = QFrame()
-        left.setFixedWidth(240)
+        left.setFixedWidth(270)
         left.setObjectName("dl")
         left.setStyleSheet(f"#dl{{background:{c['head']};border-left:4px solid {c['edge']};border-right:1px solid #262B35;"
                            f"border-top-left-radius:10px;border-bottom-left-radius:10px}}")
         v = QVBoxLayout(left)
-        v.setContentsMargins(10, 8, 10, 8)
-        v.setSpacing(6)
+        v.setContentsMargins(12, 8, 10, 8)
+        v.setSpacing(4)
         top = QHBoxLayout()
-        self.title = QLabel(f"{deck} · пусто")
+        top.setSpacing(8)
+        badge = QLabel(POST_NAME[deck].upper())
+        badge.setStyleSheet(f"background:{c['edge']};color:#0E1014;font-weight:800;font-size:11px;"
+                            f"border-radius:5px;padding:2px 7px")
+        self.title = QLabel("пусто")
         self.title.setStyleSheet("font-weight:700;font-size:13px")
+        self.title.setMinimumWidth(40)
         self.eject = QPushButton("×")
-        self.eject.setFixedSize(28, 28)
+        self.eject.setFixedSize(26, 26)
         self.eject.setStyleSheet("padding:0;font-size:16px")
-        self.eject.setToolTip("Выгрузить трек с деки")
+        self.eject.setToolTip("Выгрузить трек с поста")
         self.eject.clicked.connect(self.ejectClicked)
+        top.addWidget(badge)
         top.addWidget(self.title, 1)
         top.addWidget(self.eject)
         v.addLayout(top)
+        tr = QHBoxLayout()
+        self.remain = QLabel("0:00")
+        self.remain.setStyleSheet("font-family:Consolas,'JetBrains Mono',monospace;font-size:30px;font-weight:700")
         self.state = QLabel("нет трека")
         self.state.setStyleSheet("color:#9AA3B2;font-size:11px")
-        v.addWidget(self.state)
+        self.state.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        tr.addWidget(self.remain)
+        tr.addWidget(self.state, 1)
+        v.addLayout(tr)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(5)
+        self.progress.setStyleSheet(f"QProgressBar{{background:#0E1014;border:0;border-radius:2px}}"
+                                    f"QProgressBar::chunk{{background:{c['edge']};border-radius:2px}}")
+        v.addWidget(self.progress)
         row = QHBoxLayout()
+        row.setSpacing(6)
         self.mute = QPushButton("Mute")
         self.solo = QPushButton("Solo")
         for b in (self.mute, self.solo):
             b.setCheckable(True)
-            b.setFixedHeight(28)
+            b.setFixedSize(58, 26)
+            b.setStyleSheet("QPushButton{padding:0} QPushButton:checked{background:%s;color:#1A1205;border:0}"
+                            % ("#F59E0B" if b is self.mute else "#FACC15"))
             row.addWidget(b)
-        self.mute.setStyleSheet("QPushButton:checked{background:#F59E0B;color:#1A1205}")
-        self.solo.setStyleSheet("QPushButton:checked{background:#FACC15;color:#1A1205}")
         self.mute.toggled.connect(self.muteToggled)
         self.solo.toggled.connect(self.soloToggled)
-        v.addLayout(row)
-        g = QHBoxLayout()
-        g.addWidget(QLabel("Гр."))
         self.gain = QSlider(Qt.Horizontal)
         self.gain.setRange(0, 100)
         self.gain.setValue(80)
+        self.gain.setToolTip("Громкость поста")
         self.gain_lbl = QLabel("80")
-        self.gain_lbl.setFixedWidth(26)
+        self.gain_lbl.setFixedWidth(22)
+        self.gain_lbl.setStyleSheet("color:#9AA3B2;font-size:11px")
         self.gain.valueChanged.connect(lambda x: (self.gain_lbl.setText(str(x)), self.gainChanged.emit(x / 100)))
-        g.addWidget(self.gain, 1)
-        g.addWidget(self.gain_lbl)
-        v.addLayout(g)
+        row.addWidget(self.gain, 1)
+        row.addWidget(self.gain_lbl)
+        v.addLayout(row)
         self.meter = QProgressBar()
         self.meter.setRange(0, 100)
         self.meter.setTextVisible(False)
-        self.meter.setFixedHeight(6)
-        self.meter.setStyleSheet("QProgressBar{background:#0E1014;border:0;border-radius:3px}"
-                                 "QProgressBar::chunk{background:#22C55E;border-radius:3px}")
+        self.meter.setFixedHeight(4)
+        self.meter.setStyleSheet("QProgressBar{background:#0E1014;border:0;border-radius:2px}"
+                                 "QProgressBar::chunk{background:#22C55E;border-radius:2px}")
         v.addWidget(self.meter)
         self.route = QLabel("")
-        self.route.setStyleSheet("color:#9AA3B2;font-size:10px;font-family:Consolas,monospace")
+        self.route.setStyleSheet("color:#8B93A3;font-size:10px;font-family:Consolas,monospace")
         v.addWidget(self.route)
         v.addStretch(1)
         lay.addWidget(left)
@@ -229,10 +269,49 @@ class DeckWidget(QFrame):
         w.setContentsMargins(6, 6, 0, 6)
         w.addWidget(self.wave)
         lay.addLayout(w, 1)
-        self.setMinimumHeight(160)
+        self.setMinimumHeight(150)
+        self._last = None
 
     def set_editable(self, on):
         self.eject.setVisible(on)
+
+    def update_view(self, loaded, playing, pos, out, in_s, name, fading, peak):
+        """Обновить время, прогресс и состояние (вызывается часто — меняем только изменившееся)."""
+        if not loaded:
+            key = ("empty",)
+            if key != self._last:
+                self.remain.setText("0:00")
+                self.remain.setStyleSheet("font-family:Consolas,monospace;font-size:30px;font-weight:700;color:#3A4150")
+                self.state.setText("нет трека")
+                self.progress.setValue(0)
+                self.title.setText("пусто")
+            self._last = key
+            self.meter.setValue(0)
+            return
+        left = max(0.0, out - pos)
+        done = pos >= out - 0.01
+        red = playing and left < 30
+        if fading:
+            st = "затухание…"
+        elif playing:
+            st = "играет"
+        elif done:
+            st = "сыгран"
+        else:
+            st = "пауза"
+        color = "#EF4444" if red else (self.c["edge"] if playing else "#E8EAED" if not done else "#6B7385")
+        key = (int(left), st, color, name)
+        if key != self._last:
+            self.remain.setText("−" + fmt(left))
+            self.remain.setStyleSheet(f"font-family:Consolas,monospace;font-size:30px;font-weight:700;color:{color}")
+            self.state.setText(f"{st}\n{fmt(pos)} / {fmt(out)}")
+            fm = self.title.fontMetrics()
+            self.title.setText(fm.elidedText(name, Qt.ElideRight, max(40, self.title.width())))
+            self.title.setToolTip(name)
+            self._last = key
+        span = max(0.001, out - in_s)
+        self.progress.setValue(int(1000 * min(1.0, max(0.0, (pos - in_s) / span))))
+        self.meter.setValue(int(min(1.0, peak) * 100))
 
 
 class PlaylistTree(QTreeWidget):
@@ -361,3 +440,76 @@ def set_chip(lbl, text, state=True):
     fg, bd = colors.get(state, colors[True])
     lbl.setText(text)
     lbl.setStyleSheet(f"color:{fg};border:1px solid {bd};border-radius:10px;padding:2px 10px;font-size:12px")
+    f = lbl.font()
+    f.setPixelSize(12)
+    from PySide6.QtGui import QFontMetrics
+    lbl.setMinimumWidth(QFontMetrics(f).horizontalAdvance(text) + 30)
+
+
+def app_icon():
+    """Значок программы: два «поста» — розовый и зелёный круг."""
+    from PySide6.QtGui import QIcon, QPixmap, QBrush
+    from pathlib import Path
+    import sys
+    for base in (Path(getattr(sys, "_MEIPASS", "")), Path(__file__).resolve().parent.parent):
+        p = base / "assets" / "icon.png"
+        if p.exists():
+            return QIcon(str(p))
+    pm = QPixmap(256, 256)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#161A21"))
+    p.drawRoundedRect(QRectF(8, 8, 240, 240), 56, 56)
+    for cx, col in ((98, "#F06595"), (158, "#34D399")):
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(col), 22))
+        p.drawEllipse(QPointF(cx, 128), 52, 52)
+    p.end()
+    return QIcon(pm)
+
+
+def _help_dialog_class():
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox
+
+    class _Help(QDialog):
+        ROWS = [
+            ("↑ / ↓", "выбрать трек в плейлисте"),
+            ("Enter", "запустить выбранный трек (на закреплённом посту или на свободном)"),
+            ("Пробел", "пауза / продолжить с того же места"),
+            ("F", "плавно увести играющий пост в тишину"),
+            ("Esc", "стоп всё (мгновенно)"),
+            ("1 / 2", "закрепить трек за 1-м / 2-м постом, повторно — снять"),
+            ("0", "снять закрепление"),
+            ("F11", "большой отсчёт на весь экран"),
+            ("Delete", "убрать трек из плейлиста (репетиция)"),
+            ("Клик по волне", "играть с этого места"),
+            ("Ctrl + клик", "поставить IN (начало)"),
+            ("Ctrl + Shift + клик", "поставить OUT (конец, с затуханием)"),
+            ("Колёсико над вкладками", "переключить плейлист"),
+            ("Двойной клик по вкладке", "переименовать плейлист"),
+            ("Перетаскивание папки", "новый плейлист, треки по номерам в названии"),
+        ]
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Клавиши и приёмы")
+            self.resize(560, 520)
+            v = QVBoxLayout(self)
+            html = "<table cellspacing='0' cellpadding='6' width='100%'>" + "".join(
+                f"<tr><td style='color:#FCD34D;font-weight:700;white-space:nowrap'>{k}</td>"
+                f"<td style='color:#E8EAED'>{t}</td></tr>" for k, t in self.ROWS) + "</table>"
+            lbl = QLabel(html)
+            lbl.setTextFormat(Qt.RichText)
+            lbl.setWordWrap(True)
+            v.addWidget(lbl)
+            bb = QDialogButtonBox(QDialogButtonBox.Close)
+            bb.button(QDialogButtonBox.Close).setText("Закрыть")
+            bb.rejected.connect(self.reject)
+            bb.accepted.connect(self.accept)
+            v.addWidget(bb)
+    return _Help
+
+
+HelpDialog = _help_dialog_class()

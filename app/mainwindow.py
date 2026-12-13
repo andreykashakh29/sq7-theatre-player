@@ -23,7 +23,8 @@ from .model import Show, AUDIO_EXT
 from .remote import RemoteServer
 from .settings_dialog import SettingsDialog
 from .sq7 import SQ7Link
-from .widgets import DeckWidget, PlaylistTree, PlaylistTabs, BigCountdown, chip, set_chip, fmt, DECK_COLORS
+from .widgets import (DeckWidget, PlaylistTree, PlaylistTabs, BigCountdown, chip, set_chip, fmt, DECK_COLORS,
+                      POST_NAME, POST_SHORT, HelpDialog, app_icon)
 
 STYLE = """
 QWidget{background:#0E1014;color:#E8EAED;font-family:'Segoe UI',Inter,sans-serif;font-size:13px}
@@ -56,6 +57,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_NAME} — {VERSION}")
         self.resize(1440, 960)
         self.setStyleSheet(STYLE)
+        self.setWindowIcon(app_icon())
         self.setAcceptDrops(True)   # папку можно бросить в любое место окна
         self.show_ = Show()
         sr = int(cfg.get("samplerate", 48000))
@@ -136,10 +138,13 @@ class MainWindow(QMainWindow):
         self.btn_pause = QPushButton("⏯  Пауза / пуск")
         self.btn_pause.setStyleSheet("background:#22C55E;color:#052E14;border:0")
         self.btn_pause.clicked.connect(self.pause_toggle)
+        self.btn_fade = QPushButton("◢  Затухание (F)")
+        self.btn_fade.setStyleSheet("background:#3B2F14;color:#FCD34D;border:1px solid #A16207")
+        self.btn_fade.clicked.connect(self.fade_active)
         self.btn_stop = QPushButton("■  Стоп всё")
         self.btn_stop.setStyleSheet("background:#B91C1C;color:#FFFFFF;border:0")
         self.btn_stop.clicked.connect(self.stop_all)
-        for b in (self.btn_pause, self.btn_stop):
+        for b in (self.btn_pause, self.btn_fade, self.btn_stop):
             b.setMinimumHeight(38)
             b.setFocusPolicy(Qt.NoFocus)
             h.addWidget(b)
@@ -187,11 +192,17 @@ class MainWindow(QMainWindow):
         self.restore_bar.hide()
         v.addWidget(self.restore_bar)
 
-        # ---- деки
+        # ---- посты (деки) и низ — в вертикальном разделителе, высоту можно менять мышью
+        vsplit = QSplitter(Qt.Vertical)
+        vsplit.setChildrenCollapsible(False)
+        decks_box = QWidget()
+        dv = QVBoxLayout(decks_box)
+        dv.setContentsMargins(0, 0, 0, 0)
+        dv.setSpacing(8)
         self.decks = {}
         for d in ("A", "B"):
             w = DeckWidget(d)
-            w.muteToggled.connect(lambda on, d=d: (self.engine.set_param(d, mute=on), self.add_log(f"Дека {d}: Mute {'вкл' if on else 'выкл'}")))
+            w.muteToggled.connect(lambda on, d=d: (self.engine.set_param(d, mute=on), self.add_log(f"{POST_NAME[d]}: Mute {'вкл' if on else 'выкл'}")))
             w.soloToggled.connect(lambda on, d=d: self.engine.set_param(d, solo=on))
             w.gainChanged.connect(lambda g, d=d: self.engine.set_param(d, gain=g))
             w.ejectClicked.connect(lambda d=d: self.eject(d))
@@ -202,7 +213,8 @@ class MainWindow(QMainWindow):
                 b.setFocusPolicy(Qt.NoFocus)
             w.gain.setFocusPolicy(Qt.NoFocus)
             self.decks[d] = w
-            v.addWidget(w, 3)
+            dv.addWidget(w, 1)
+        vsplit.addWidget(decks_box)
 
         # ---- низ: плейлист + вкладки
         split = QSplitter(Qt.Horizontal)
@@ -211,8 +223,8 @@ class MainWindow(QMainWindow):
         lv.setContentsMargins(0, 0, 0, 0)
         self.note_lbl = QLabel()
         self.note_lbl.setWordWrap(True)
-        self.note_lbl.setStyleSheet("background:#2A2410;border:1px solid #A16207;border-radius:12px;padding:8px 12px;"
-                                    "color:#FEF3C7;font-size:18px;font-weight:700")
+        self.note_lbl.setStyleSheet("background:#2A2410;border:1px solid #A16207;border-radius:12px;padding:6px 12px;"
+                                    "color:#FEF3C7;font-size:17px;font-weight:700")
         lv.addWidget(self.note_lbl)
         self.pl_tabs = PlaylistTabs()
         self.pl_tabs.currentChanged.connect(self._switch_playlist)
@@ -226,9 +238,8 @@ class MainWindow(QMainWindow):
         self.tree.filesDropped.connect(self._drop_paths)
         self.tree.orderChanged.connect(self._reorder)
         lv.addWidget(self.tree, 1)
-        hint = QLabel("↑ ↓ выбор · Enter запуск · Пробел пауза / продолжить · Esc стоп всё · "
-                      "1 / 2 — закрепить трек за 1-м / 2-м постом · колёсико над вкладками — другой плейлист · "
-                      "клик по волне — играть с места · Ctrl+клик — IN · Ctrl+Shift+клик — OUT")
+        hint = QLabel("↑ ↓ выбор · Enter пуск · Пробел пауза · F затухание · Esc стоп всё · 1 / 2 пост · "
+                      "<b>F1 — все клавиши</b>")
         hint.setStyleSheet("color:#9AA3B2;font-size:11px")
         hint.setWordWrap(True)
         lv.addWidget(hint)
@@ -236,8 +247,12 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self._build_tabs()
         split.addWidget(self.tabs)
-        split.setSizes([820, 560])
-        v.addWidget(split, 4)
+        split.setSizes([900, 520])
+        vsplit.addWidget(split)
+        vsplit.setStretchFactor(0, 2)
+        vsplit.setStretchFactor(1, 3)
+        vsplit.setSizes([360, 480])
+        v.addWidget(vsplit, 1)
 
         # ---- строка состояния
         st = QHBoxLayout()
@@ -284,7 +299,11 @@ class MainWindow(QMainWindow):
 
         # Трек
         t = QWidget()
-        f = QFormLayout(t)
+        tv = QVBoxLayout(t)
+        f = QFormLayout()
+        f.setVerticalSpacing(10)
+        tv.addLayout(f)
+        tv.addStretch(1)
         self.tr_name = QLabel("—")
         self.tr_name.setStyleSheet("font-weight:700")
         f.addRow(self.tr_name)
@@ -514,11 +533,11 @@ class MainWindow(QMainWindow):
     def _update_banner(self):
         r = self.cfg["route_reh"]
         if self.stereo or self.on_backup:
-            self.reh_banner.setText(f"<b>Репетиция.</b> Пульт SQ7 по USB не найден — обе деки звучат в стерео "
+            self.reh_banner.setText(f"<b>Репетиция.</b> Пульт SQ7 по USB не найден — оба поста звучат в стерео "
                                     f"на «{self.engine.device_name or 'нет устройства'}». При подключении пульта, "
                                     f"Bluetooth, AUX или USB выход переключится сам.")
         else:
-            self.reh_banner.setText(f"<b>Репетиция.</b> Обе деки выводятся в каналы USB {r['A'][0]}–{r['A'][1]} / "
+            self.reh_banner.setText(f"<b>Репетиция.</b> Оба поста выводятся в каналы USB {r['A'][0]}–{r['A'][1]} / "
                                     f"{r['B'][0]}–{r['B'][1]}, которые на SQ7 пропатчены в AUX. В зал (LR) звук не идёт.")
 
     def _update_routes(self):
@@ -696,7 +715,7 @@ class MainWindow(QMainWindow):
             s = self.engine.snapshot(d)
             if s["uid"] == t.uid and s["loaded"]:
                 if s["pos"] < s["out"] - 0.01:
-                    return ("ИГРАЕТ · " if s["playing"] else "ПАУЗА · ") + d, DECK_COLORS[d]["edge"]
+                    return ("ИГРАЕТ · " if s["playing"] else "ПАУЗА · ") + POST_SHORT[d], DECK_COLORS[d]["edge"]
                 return "СЫГРАН", "#6B7385"
         return "", "#6B7385"
 
@@ -739,7 +758,8 @@ class MainWindow(QMainWindow):
         if tr:
             paths = [t.path for t in tr[self.cursor:self.cursor + 2]]
             self.cache.preload(paths)
-            set_chip(self.chip_mem, f"В памяти: «{tr[self.cursor].name}»", "info")
+            nm = tr[self.cursor].name
+            set_chip(self.chip_mem, f"В памяти: «{nm if len(nm) <= 28 else nm[:27] + '…'}»", "info")
 
     def _pick_folder(self, replace):
         p = QFileDialog.getExistingDirectory(self, "Папка спектакля")
@@ -775,7 +795,6 @@ class MainWindow(QMainWindow):
         data = self.cache.get(t.path)
         self.engine.load(deck, data, t.uid, t.in_s, t.out_s, t.norm_gain, float(self.cfg.get("fade_out_sec", 2.0)))
         self.decks[deck].wave.set_track(res["peaks"], res["rms"], t.dur, t.in_s, t.out_s, t.name)
-        self.decks[deck].title.setText(f"{deck} · {t.name}")
         if play:
             self.engine.play(deck, pos)
         elif pos is not None:
@@ -817,7 +836,7 @@ class MainWindow(QMainWindow):
         if r:
             self.active = target
             s = self.engine.snapshot(target)
-            self.add_log(f"Дека {target}: {'пауза' if r == 'pause' else 'продолжить'} на {fmt(s['pos'])}")
+            self.add_log(f"{POST_NAME[target]}: {'пауза' if r == 'pause' else 'продолжить'} на {fmt(s['pos'])}")
         self.restore_bar.hide()
 
     def assign_post(self, post):
@@ -833,6 +852,18 @@ class MainWindow(QMainWindow):
         self.add_log(f"«{t.name}» закреплён за {names[t.post]}" if t.post else f"«{t.name}»: пост не закреплён (свободная дека)")
         self._load_track_tab()
 
+    def fade_active(self):
+        """F: плавно увести играющий пост (выбранный трек, иначе активный пост; если играют оба — оба)."""
+        sec = float(self.cfg.get("fade_out_sec", 2.0)) or 2.0
+        tr = self._cur_track()
+        targets = [d for d in ("A", "B") if self.engine.snapshot(d)["playing"]
+                   and tr is not None and self.engine.snapshot(d)["uid"] == tr.uid]
+        if not targets:
+            targets = [d for d in ("A", "B") if self.engine.snapshot(d)["playing"]]
+        for d in targets:
+            if self.engine.fade_out(d, sec):
+                self.add_log(f"{POST_NAME[d]}: затухание {sec:g} с")
+
     def stop_all(self):
         for d in ("A", "B"):
             self.engine.stop(d)
@@ -842,14 +873,13 @@ class MainWindow(QMainWindow):
     def eject(self, d, quiet=False):
         self.engine.eject(d)
         self.decks[d].wave.clear()
-        self.decks[d].title.setText(f"{d} · пусто")
         if not quiet:
-            self.add_log(f"Дека {d} очищена")
+            self.add_log(f"{POST_NAME[d]}: трек выгружен")
 
     def seek(self, d, sec):
         self.engine.seek(d, sec, play=True)
         self.active = d
-        self.add_log(f"Дека {d}: играть с {fmt(sec)}")
+        self.add_log(f"{POST_NAME[d]}: играть с {fmt(sec)}")
 
     # ================================================================== вкладка «Трек»
     def _cur_track(self):
@@ -875,7 +905,7 @@ class MainWindow(QMainWindow):
             g = t.norm_gain
             db = 20 * math.log10(g) if g > 0 else 0
             self.tr_info.setText(f"Сделано автоматически: громкость {db:+.1f} дБ, IN/OUT по краям тишины. Файл: {t.path}")
-            self.note_lbl.setText(f"<span style='font-size:11px;color:#FCD34D'>ПОДСКАЗКА · ТРЕК {self.cursor + 1} «{t.name}»</span><br>{t.note or '—'}")
+            self._show_note(t)
             self.aud_file.setText(f"{t.path}  ·  версия v{t.ver}")
         else:
             self.tr_name.setText("—")
@@ -883,11 +913,19 @@ class MainWindow(QMainWindow):
         for w in ws:
             w.blockSignals(False)
 
+    def _show_note(self, t):
+        head = f"<span style='font-size:11px;color:#FCD34D'>ПОДСКАЗКА · ТРЕК {self.cursor + 1} «{t.name}»</span><br>"
+        if t.note.strip():
+            self.note_lbl.setText(head + t.note.replace("\n", "<br>"))
+        else:
+            self.note_lbl.setText(head + "<span style='font-size:12px;font-weight:400;color:#A8936A'>"
+                                  "Заметки нет — её можно добавить во вкладке «Трек»</span>")
+
     def _note_changed(self):
         t = self._cur_track()
         if t:
             t.note = self.tr_note.toPlainText()
-            self.note_lbl.setText(f"<span style='font-size:11px;color:#FCD34D'>ПОДСКАЗКА · ТРЕК {self.cursor + 1} «{t.name}»</span><br>{t.note or '—'}")
+            self._show_note(t)
 
     def _apply_in_out(self, t):
         for d, w in self.decks.items():
@@ -1144,7 +1182,7 @@ class MainWindow(QMainWindow):
                 try:
                     self._load_into(d, t, pos=ds.get("pos", 0), play=False)
                     if ds.get("playing"):
-                        was_playing.append(f"дека {d} — «{t.name}» на {fmt(ds.get('pos', 0))}")
+                        was_playing.append(f"{POST_NAME[d]} — «{t.name}» на {fmt(ds.get('pos', 0))}")
                 except Exception:
                     pass
         self.active = st.get("active", "A")
@@ -1231,7 +1269,7 @@ class MainWindow(QMainWindow):
             self.import_files(files, replace=False)
 
     def eventFilter(self, obj, e):
-        if e.type() != QEvent.KeyPress or not self.isActiveWindow():
+        if e.type() != QEvent.KeyPress or QApplication.activeWindow() not in (self, self.big):
             return False
         fw = QApplication.focusWidget()
         if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox)) and e.key() != Qt.Key_Escape:
@@ -1247,9 +1285,16 @@ class MainWindow(QMainWindow):
             self.start(self.cursor)
         elif k == Qt.Key_Space:
             self.pause_toggle()
+        elif k == Qt.Key_F and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            self.fade_active()
+        elif k == Qt.Key_F1:
+            HelpDialog(self).exec()
         elif k == Qt.Key_Escape:
             if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox)):
                 self.tree.setFocus()
+                return True
+            if self.big and self.big.isActiveWindow():
+                self.big.close()
                 return True
             self.stop_all()
         elif k in (Qt.Key_1, Qt.Key_2) and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
@@ -1277,7 +1322,7 @@ class MainWindow(QMainWindow):
             ev, d, uid = self.engine.events.get()
             t = self.show_.by_uid(uid)
             if t:
-                self.add_log(f"Дека {d}: «{t.name}» закончился")
+                self.add_log(f"{POST_NAME[d]}: «{t.name}» закончился")
                 if t.chain_to and self.show_.by_uid(t.chain_to):
                     self.pending = (t.chain_to, now + t.chain_delay, t.name)
         if self.pending and now >= self.pending[1]:
@@ -1297,14 +1342,10 @@ class MainWindow(QMainWindow):
         for d, w in self.decks.items():
             s = self.engine.snapshot(d)
             w.wave.set_pos(s["pos"])
-            w.meter.setValue(int(min(1.0, s["peak"]) * 100))
-            if not s["loaded"]:
-                w.state.setText("нет трека")
-            elif s["playing"]:
-                fading = s["pos"] >= s["out"] - float(self.cfg.get("fade_out_sec", 2))
-                w.state.setText(("затухание к OUT…  " if fading else "играет · ") + f"{fmt(s['pos'])} / {fmt(s['out'])}")
-            else:
-                w.state.setText("завершён" if s["pos"] >= s["out"] - 0.01 else f"пауза · {fmt(s['pos'])}")
+            tr = self.show_.by_uid(s["uid"]) if s["loaded"] else None
+            fading = s["fading"] or (s["playing"] and s["pos"] >= s["out"] - float(self.cfg.get("fade_out_sec", 2)))
+            w.update_view(s["loaded"], s["playing"], s["pos"], s["out"], s["in"], tr.name if tr else "",
+                          fading, s["peak"])
         # часы
         s = self.engine.snapshot(self.active)
         t = self.show_.by_uid(s["uid"])
@@ -1313,7 +1354,7 @@ class MainWindow(QMainWindow):
             left = s["out"] - s["pos"]
             red = s["playing"] and left < 30
             clock = "−" + fmt(left)
-            sub = f"до OUT · дека {self.active} · {t.name}"
+            sub = f"до конца · {POST_NAME[self.active]} · {t.name}"
         else:
             clock, sub = "0:00", "нет активного трека"
         self.clock.setText(clock)
@@ -1321,7 +1362,12 @@ class MainWindow(QMainWindow):
                                  % ("#EF4444" if red else "#E8EAED"))
         self.clock_sub.setText(sub)
         cur = self._cur_track()
-        nxt = f"Дальше: {self.cursor + 1}. {cur.name} — {cur.note or '—'}" if cur else ""
+        nxt = (f"Дальше: {self.cursor + 1}. {cur.name}" + (f" — {cur.note}" if cur.note.strip() else "")) if cur else ""
+        other = "B" if self.active == "A" else "A"
+        so = self.engine.snapshot(other)
+        to = self.show_.by_uid(so["uid"]) if so["loaded"] and so["playing"] else None
+        if to:
+            nxt = f"{POST_NAME[other]}: {to.name}  −{fmt(so['out'] - so['pos'])}\n" + nxt
         if self.big and self.big.isVisible():
             self.big.update_view(sub, clock, red, nxt)
         if self.remote:
@@ -1340,6 +1386,10 @@ class MainWindow(QMainWindow):
                 if it.text(4) != txt:
                     it.setText(4, txt)
                     it.setForeground(4, QColor(col))
+                    bg = QColor(col)
+                    bg.setAlpha(38 if txt.startswith("ИГРАЕТ") else 18 if txt.startswith("ПАУЗА") else 0)
+                    for c in range(self.tree.columnCount()):
+                        it.setBackground(c, bg)
 
     # ================================================================== закрытие
     def closeEvent(self, e):

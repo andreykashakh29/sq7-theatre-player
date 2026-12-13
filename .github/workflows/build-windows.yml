@@ -41,6 +41,7 @@ jobs:
       - name: Сборка exe (PyInstaller)
         run: |
           pyinstaller --noconfirm --windowed --name "SQ7 Theatre Player" `
+            --icon assets\icon.ico --add-data "assets;assets" `
             --collect-all _sounddevice_data --collect-all _soundfile_data `
             main.py
 

@@ -83,6 +83,10 @@ def main():
     sys.excepthook = excepthook
     app = QApplication(sys.argv)
     app.setApplicationName("SQ7 Theatre Player")
+    from PySide6.QtCore import QTranslator, QLibraryInfo, QLocale
+    tr = QTranslator(app)        # русские надписи на стандартных кнопках (Да/Нет/Отмена)
+    if tr.load(QLocale("ru"), "qtbase", "_", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(tr)
     if SELFTEST:
         i = sys.argv.index("--selftest")
         out = sys.argv[i + 1] if len(sys.argv) > i + 1 else "selftest.txt"

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "SQ7 Theatre Player"
-VERSION = "0.2 (черновик)"
+VERSION = "0.3"
 
 
 def data_dir() -> Path:

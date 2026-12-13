@@ -20,6 +20,7 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\SQ7 Theatre Player.exe
+SetupIconFile=..\assets\icon.ico
 CloseApplications=yes
 
 [Languages]
