@@ -208,16 +208,20 @@ class Deck:
         self._cur = 0.0
         self.fs_total = 0          # плавное затухание по команде (кадров всего / осталось)
         self.fs_left = 0
+        self.fi_total = 0          # плавное нарастание при старте трека
+        self.fi_left = 0
+        self.loop = False          # зациклить между IN и OUT
 
     # все методы ниже вызываются под замком движка
-    def load(self, data, uid, in_s, out_s, norm, fade_sec):
-        self.data, self.uid, self.norm, self.fade_sec = data, uid, norm, fade_sec
+    def load(self, data, uid, in_s, out_s, norm, fade_sec, loop=False):
+        self.data, self.uid, self.norm, self.fade_sec, self.loop = data, uid, norm, fade_sec, loop
         n = len(data)
         self.in_f = int(max(0, min(n, in_s * self.sr)))
         self.out_f = int(max(self.in_f, min(n, out_s * self.sr if out_s > 0 else n)))
         self.pos = self.in_f
         self.playing = self.pausing = False
         self._cur = 0.0
+        self.fs_total = self.fs_left = self.fi_total = self.fi_left = 0
 
     def set_in_out(self, in_s, out_s):
         if self.data is None:
@@ -232,40 +236,64 @@ class Deck:
             return None
         audible = (not self.mute) and (not any_solo or self.solo)
         target = self.gain * self.norm if (audible and not self.pausing) else 0.0
-        end = min(self.pos + n, self.out_f)
-        cnt = max(0, end - self.pos)
         out = np.zeros((n, 2), np.float32)
-        if cnt:
-            out[:cnt] = self.data[self.pos:end]
-            fade = int(min(self.fade_sec * self.sr, max(1, (self.out_f - self.in_f) // 4)))
-            if fade > 0 and end > self.out_f - fade:
-                idx = np.arange(self.pos, end)
-                g = np.clip((self.out_f - idx) / fade, 0.0, 1.0).astype(np.float32)
-                out[:cnt] *= g[:, None]
+        if self.loop and self.out_f > self.in_f:
+            filled = 0                       # петля: после OUT сразу снова с IN, без затухания
+            while filled < n:
+                if self.pos >= self.out_f or self.pos < self.in_f:
+                    self.pos = self.in_f
+                take = min(n - filled, self.out_f - self.pos)
+                out[filled:filled + take] = self.data[self.pos:self.pos + take]
+                filled += take
+                self.pos += take
+            cnt = n
+        else:
+            end = min(self.pos + n, self.out_f)
+            cnt = max(0, end - self.pos)
+            if cnt:
+                out[:cnt] = self.data[self.pos:end]
+                fade = int(min(self.fade_sec * self.sr, max(1, (self.out_f - self.in_f) // 4)))
+                if fade > 0 and end > self.out_f - fade:
+                    idx = np.arange(self.pos, end)
+                    g = np.clip((self.out_f - idx) / fade, 0.0, 1.0).astype(np.float32)
+                    out[:cnt] *= g[:, None]
+            self.pos = end
         if target != self._cur:
-            ramp = np.linspace(self._cur, target, n, dtype=np.float32)
-            out *= ramp[:, None]
+            out *= np.linspace(self._cur, target, n, dtype=np.float32)[:, None]
         else:
             out *= target
-        if self.fs_total > 0:          # затухание по клавише F / кнопке
-            a = self.fs_left / self.fs_total
-            b = max(0, self.fs_left - n) / self.fs_total
+        self._cur = target
+        if self.fi_total > 0:                # нарастание (fade in)
+            a = 1 - self.fi_left / self.fi_total
+            self.fi_left = max(0, self.fi_left - n)
+            b = 1 - self.fi_left / self.fi_total
             out *= np.linspace(a, b, n, dtype=np.float32)[:, None]
+            if self.fi_left == 0:
+                self.fi_total = 0
+        if self.fs_total > 0:                # затухание по клавише F / кнопке
+            a = self.fs_left / self.fs_total
             self.fs_left = max(0, self.fs_left - n)
+            b = self.fs_left / self.fs_total
+            out *= np.linspace(a, b, n, dtype=np.float32)[:, None]
             if self.fs_left == 0:
                 self.fs_total = 0
                 self.playing = self.pausing = False
                 self._cur = 0.0
-        self._cur = target
-        self.pos = end
         self.peak = float(np.abs(out).max()) if cnt else 0.0
         if self.pausing and target == 0.0:
             self.playing = self.pausing = False
-        if self.pos >= self.out_f:
+        if not self.loop and self.pos >= self.out_f:
             self.playing = self.pausing = False
             self._cur = 0.0
             self.ended = True
         return out
+
+
+class OneShot:
+    """Короткий звук сэмплера: играет поверх постов до конца, затем исчезает."""
+
+    def __init__(self, data, gain, deck, pad):
+        self.data, self.gain, self.deck, self.pad, self.pos = data, gain, deck, pad, 0
 
 
 class Engine:
@@ -278,6 +306,7 @@ class Engine:
         self.route = {"A": (0, 1), "B": (2, 3)}
         self.lock = threading.Lock()
         self.events = queue.Queue()
+        self.shots = []
         self.stream = None
         self.channels = 0
         self.device_name = ""
@@ -432,7 +461,36 @@ class Engine:
                 if d.ended:
                     d.ended = False
                     self.events.put(("ended", d.name, d.uid))
+            self._mix_shots(outdata, frames)
         np.clip(outdata, -1.0, 1.0, out=outdata)
+
+    def _mix_shots(self, outdata, frames):
+        keep = []
+        for sh in self.shots:
+            chunk = sh.data[sh.pos:sh.pos + frames]
+            k = len(chunk)
+            if k and outdata is not None:
+                l, r = self.route[sh.deck]
+                if l < self.channels:
+                    outdata[:k, l] += chunk[:, 0] * sh.gain
+                if r < self.channels:
+                    outdata[:k, r] += chunk[:, 1] * sh.gain
+            sh.pos += frames
+            if sh.pos < len(sh.data):
+                keep.append(sh)
+        self.shots = keep
+
+    def play_shot(self, data, gain, deck="A", pad=None):
+        with self.lock:
+            self.shots = [s for s in self.shots if s.pad != pad or pad is None]   # повтор пэда — заново
+            self.shots.append(OneShot(data, gain, deck, pad))
+
+    def stop_shots(self):
+        with self.lock:
+            self.shots = []
+
+    def active_pads(self):
+        return {s.pad for s in self.shots}
 
     def tick_without_device(self, seconds):
         """Если звуковой карты нет — двигаем деки «вхолостую», чтобы интерфейс работал."""
@@ -445,13 +503,14 @@ class Engine:
                 if d.render(n, any_solo) is not None and d.ended:
                     d.ended = False
                     self.events.put(("ended", d.name, d.uid))
+            self._mix_shots(None, n)
 
     # ---------- команды дек (из потока интерфейса)
-    def load(self, deck, data, uid, in_s, out_s, norm, fade_sec):
+    def load(self, deck, data, uid, in_s, out_s, norm, fade_sec, loop=False):
         with self.lock:
-            self.decks[deck].load(data, uid, in_s, out_s, norm, fade_sec)
+            self.decks[deck].load(data, uid, in_s, out_s, norm, fade_sec, loop)
 
-    def play(self, deck, from_s=None):
+    def play(self, deck, from_s=None, fade_in=0.0):
         with self.lock:
             d = self.decks[deck]
             if d.data is None:
@@ -462,6 +521,7 @@ class Engine:
                 d.pos = d.in_f
             d.playing, d.pausing, d._cur = True, False, 0.0
             d.fs_total = d.fs_left = 0
+            d.fi_total = d.fi_left = int(fade_in * self.sr) if fade_in > 0 else 0
 
     def fade_out(self, deck, seconds):
         """Плавно увести пост в тишину и остановить (позиция сохраняется)."""
@@ -529,6 +589,6 @@ class Engine:
     def snapshot(self, deck):
         d = self.decks[deck]
         return {"uid": d.uid, "pos": d.pos / self.sr, "playing": d.playing and not d.pausing,
-                "fading": d.fs_total > 0,
+                "fading": d.fs_total > 0, "loop": d.loop,
                 "loaded": d.data is not None, "out": d.out_f / self.sr, "in": d.in_f / self.sr,
                 "peak": d.peak, "dur": (len(d.data) / self.sr) if d.data is not None else 0.0}

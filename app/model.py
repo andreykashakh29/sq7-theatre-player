@@ -57,6 +57,10 @@ class TrackItem:
     ver: int = 1
     user_in_out: bool = False     # IN/OUT выставлены вручную
     post: str = None              # закреплён за постом: 'A' (1-й) или 'B' (2-й)
+    fade_in: float = 0.0          # плавное нарастание при старте, с
+    level_db: float = 0.0         # уровень трека, дБ (поверх выравнивания)
+    loop: bool = False            # зациклить IN–OUT (фон), уводится клавишей F
+    fade_others: bool = False     # при запуске плавно увести другой пост
 
     @classmethod
     def from_path(cls, path):
@@ -66,6 +70,9 @@ class TrackItem:
     @property
     def length(self):
         return max(0.0, self.out_s - self.in_s)
+
+
+PADS = 12
 
 
 class Playlist:
@@ -82,6 +89,7 @@ class Show:
         self.playlists: list[Playlist] = [Playlist("Плейлист 1")]
         self.current = 0
         self.path = ""
+        self.pads = [None] * PADS        # сэмплер: {"path", "name", "gain_db"}
 
     @property
     def pl(self) -> Playlist:
@@ -150,7 +158,15 @@ class Show:
         return out
 
     def to_json(self, base_dir=None):
-        return {"format": "sq7show", "version": 2, "current": self.current,
+        pads = []
+        for pd in self.pads:
+            if pd and base_dir:
+                try:
+                    pd = {**pd, "path": os.path.relpath(pd["path"], base_dir)}
+                except ValueError:
+                    pass
+            pads.append(pd)
+        return {"format": "sq7show", "version": 2, "current": self.current, "pads": pads,
                 "playlists": [{"name": p.name, "cursor": p.cursor, "tracks": self._tracks_json(p.tracks, base_dir)}
                               for p in self.playlists]}
 
@@ -185,4 +201,11 @@ class Show:
         if not self.playlists:
             self.playlists = [Playlist("Плейлист 1")]
         self.current = min(int(data.get("current", 0)), len(self.playlists) - 1)
+        self.pads = [None] * PADS
+        for k, pd in enumerate((data.get("pads") or [])[:PADS]):
+            if pd and pd.get("path"):
+                pp = Path(pd["path"])
+                if not pp.is_absolute():
+                    pd["path"] = str((path.parent / pp).resolve())
+                self.pads[k] = pd
         self.path = str(path)

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "SQ7 Theatre Player"
-VERSION = "0.3"
+VERSION = "0.4"
 
 
 def data_dir() -> Path:
@@ -35,6 +35,7 @@ DEFAULTS = {
     "target_lufs": -16.0,
     "auto_trim_silence": True,
     "auto_advance": False,
+    "sampler_post": "A",
     "preload_count": 6,
     # Пульт SQ7
     "sq_ip": "192.168.1.50",

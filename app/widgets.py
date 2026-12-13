@@ -322,7 +322,7 @@ class PlaylistTree(QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setColumnCount(6)
-        self.setHeaderLabels(["№", "Пост", "Название", "Цепочка", "Статус", "Длит."])
+        self.setHeaderLabels(["№", "Пост", "Название", "Опции", "Статус", "Длит."])
         self.setRootIsDecorated(False)
         self.setUniformRowHeights(True)
         self.setAlternatingRowColors(False)
@@ -479,7 +479,9 @@ def _help_dialog_class():
             ("Enter", "запустить выбранный трек (на закреплённом посту или на свободном)"),
             ("Пробел", "пауза / продолжить с того же места"),
             ("F", "плавно увести играющий пост в тишину"),
-            ("Esc", "стоп всё (мгновенно)"),
+            ("Shift + F", "плавно увести оба поста"),
+            ("Esc", "стоп всё (мгновенно), включая сэмплер"),
+            ("Ctrl + 1 … Ctrl + 0", "звуки сэмплера (пэды 1–10)"),
             ("1 / 2", "закрепить трек за 1-м / 2-м постом, повторно — снять"),
             ("0", "снять закрепление"),
             ("F11", "большой отсчёт на весь экран"),

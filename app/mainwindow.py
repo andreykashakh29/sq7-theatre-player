@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QObject, Signal, QEvent, QFileSystemWatcher
 from PySide6.QtGui import QAction, QKeySequence, QColor
-from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame,
+from PySide6.QtWidgets import (QMainWindow, QCheckBox, QMenu, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame,
                                QTabWidget, QSplitter, QPlainTextEdit, QDoubleSpinBox, QSpinBox, QFileDialog,
                                QMessageBox, QInputDialog, QLineEdit, QTreeWidgetItem, QFormLayout, QApplication,
                                QAbstractSpinBox, QComboBox, QTextEdit, QButtonGroup, QGridLayout)
@@ -67,6 +67,7 @@ class MainWindow(QMainWindow):
         self.analysis = {}            # uid -> результат анализа
         self.analysis_q = queue.Queue()
         self.mode = "reh"
+        self.show_started = None      # секундомер спектакля
         self.active = "A"
         self.cursor = 0
         self.pending = None           # (uid, время запуска, имя предыдущего)
@@ -157,6 +158,10 @@ class MainWindow(QMainWindow):
         clk.addWidget(self.clock)
         clk.addWidget(self.clock_sub)
         h.addLayout(clk)
+        self.show_timer = QLabel("")
+        self.show_timer.setToolTip("Сколько идёт спектакль (с первого запуска в режиме «Спектакль»)")
+        self.show_timer.setStyleSheet("color:#9AA3B2;font-family:Consolas,monospace;font-size:13px;background:transparent")
+        h.addWidget(self.show_timer)
         b = QPushButton("Большой отсчёт")
         b.setFocusPolicy(Qt.NoFocus)
         b.clicked.connect(self.open_big)
@@ -346,12 +351,71 @@ class MainWindow(QMainWindow):
         r3.addWidget(self.tr_delay)
         r3.addStretch(1)
         f.addRow("После окончания запустить:", r3)
+        self.tr_fadein = QDoubleSpinBox()
+        self.tr_fadein.setRange(0, 60)
+        self.tr_fadein.setSingleStep(0.5)
+        self.tr_fadein.setSuffix(" с")
+        self.tr_fadein.setSpecialValueText("сразу")
+        self.tr_fadein.valueChanged.connect(lambda x: self._set_opt("fade_in", x))
+        self.tr_level = QDoubleSpinBox()
+        self.tr_level.setRange(-30, 12)
+        self.tr_level.setSingleStep(1)
+        self.tr_level.setSuffix(" дБ")
+        self.tr_level.valueChanged.connect(lambda x: self._set_opt("level_db", x))
+        r4 = QHBoxLayout()
+        r4.addWidget(QLabel("нарастание"))
+        r4.addWidget(self.tr_fadein)
+        r4.addWidget(QLabel("уровень"))
+        r4.addWidget(self.tr_level)
+        r4.addStretch(1)
+        f.addRow("Старт:", r4)
+        self.tr_loop = QCheckBox("Зациклить (фон) — играет по кругу IN → OUT, увести клавишей F")
+        self.tr_loop.toggled.connect(lambda on: self._set_opt("loop", on))
+        self.tr_fadeoth = QCheckBox("При запуске плавно увести другой пост")
+        self.tr_fadeoth.toggled.connect(lambda on: self._set_opt("fade_others", on))
+        f.addRow(self.tr_loop)
+        f.addRow(self.tr_fadeoth)
         self.tr_info = QLabel("")
         self.tr_info.setStyleSheet("color:#9AA3B2;font-size:12px")
         self.tr_info.setWordWrap(True)
         f.addRow(self.tr_info)
-        self.track_edit_widgets = [self.tr_note, self.tr_in, self.tr_out, self.tr_chain, self.tr_delay, bi, bo]
+        self.track_edit_widgets = [self.tr_note, self.tr_in, self.tr_out, self.tr_chain, self.tr_delay, bi, bo,
+                                   self.tr_fadein, self.tr_level, self.tr_loop, self.tr_fadeoth]
         self.tabs.addTab(t, "Трек")
+
+        # Сэмплер
+        t = QWidget()
+        sv = QVBoxLayout(t)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Быстрые звуки поверх постов. Звучат через:"))
+        self.pad_post = QComboBox()
+        self.pad_post.addItems(["1 пост", "2 пост"])
+        self.pad_post.setCurrentIndex(1 if self.cfg.get("sampler_post", "A") == "B" else 0)
+        self.pad_post.currentIndexChanged.connect(lambda i: (self.cfg.__setitem__("sampler_post", "AB"[i]), self.cfg.save()))
+        top.addWidget(self.pad_post)
+        top.addStretch(1)
+        sv.addLayout(top)
+        g = QGridLayout()
+        g.setSpacing(8)
+        self.pad_btns = []
+        for k in range(12):
+            b = QPushButton()
+            b.setMinimumHeight(64)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setContextMenuPolicy(Qt.CustomContextMenu)
+            b.clicked.connect(lambda _=False, k=k: self.pad_click(k))
+            b.customContextMenuRequested.connect(lambda pos, k=k: self.pad_menu(k))
+            g.addWidget(b, k // 4, k % 4)
+            self.pad_btns.append(b)
+        sv.addLayout(g)
+        hint = QLabel("Клик или Ctrl+1 … Ctrl+0 — звук (повторный клик — заново). Пустой пэд в репетиции — "
+                      "назначить файл; правая кнопка — заменить или очистить. Esc останавливает и сэмплер.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#9AA3B2;font-size:12px")
+        sv.addWidget(hint)
+        sv.addStretch(1)
+        self.tab_pads = t
+        self.tabs.addTab(t, "Сэмплер")
 
         # Audacity
         t = QWidget()
@@ -502,6 +566,8 @@ class MainWindow(QMainWindow):
                 if ok:
                     QMessageBox.warning(self, "PIN", "Неверный PIN")
                 return
+        if mode == "show" and self.mode != "show":
+            self.show_started = None
         self.mode = mode
         reh = mode == "reh"
         self.btn_reh.setChecked(reh)
@@ -704,7 +770,18 @@ class MainWindow(QMainWindow):
             it.setForeground(1, QColor(DECK_COLORS[t.post]["edge"]))
         it.setText(2, t.name + (f"  · v{t.ver}" if t.ver > 1 else ""))
         ci = self.show_.index_of(t.chain_to) if t.chain_to else -1
-        it.setText(3, f"↪ {ci + 1} через {t.chain_delay:g} с" if ci >= 0 else "")
+        opts = []
+        if t.loop:
+            opts.append("⟲ петля")
+        if t.fade_in > 0:
+            opts.append(f"↗ {t.fade_in:g} с")
+        if t.fade_others:
+            opts.append("↘ уводит другой")
+        if t.level_db:
+            opts.append(f"{t.level_db:+g} дБ")
+        if ci >= 0:
+            opts.append(f"↪ {ci + 1} через {t.chain_delay:g} с")
+        it.setText(3, "  ".join(opts))
         it.setText(5, fmt(t.length) if t.analyzed else "…")
         it.setToolTip(2, t.path)
 
@@ -793,12 +870,17 @@ class MainWindow(QMainWindow):
     def _load_into(self, deck, t, pos=None, play=True):
         res = self._ensure_analysis(t)
         data = self.cache.get(t.path)
-        self.engine.load(deck, data, t.uid, t.in_s, t.out_s, t.norm_gain, float(self.cfg.get("fade_out_sec", 2.0)))
+        self.engine.load(deck, data, t.uid, t.in_s, t.out_s, self._track_gain(t),
+                         float(self.cfg.get("fade_out_sec", 2.0)), t.loop)
         self.decks[deck].wave.set_track(res["peaks"], res["rms"], t.dur, t.in_s, t.out_s, t.name)
         if play:
-            self.engine.play(deck, pos)
+            self.engine.play(deck, pos, fade_in=t.fade_in if pos is None else 0.0)
         elif pos is not None:
             self.engine.seek(deck, pos, play=False)
+
+    @staticmethod
+    def _track_gain(t):
+        return t.norm_gain * (10 ** (t.level_db / 20))
 
     def start(self, i, from_s=None):
         if i < 0 or i >= len(self.show_.tracks):
@@ -810,6 +892,12 @@ class MainWindow(QMainWindow):
     def start_track(self, t, from_s=None, label=""):
         """Запуск трека: на закреплённом посту (1 → A, 2 → B), иначе на свободной деке."""
         deck = t.post if t.post in ("A", "B") else self._free_deck()
+        if t.fade_others:                      # «увести другой пост» при запуске (как в Multiplay/QLab)
+            other = "B" if deck == "A" else "A"
+            if self.engine.fade_out(other, float(self.cfg.get("fade_out_sec", 2.0)) or 2.0):
+                self.add_log(f"{POST_NAME[other]}: уводится при запуске «{t.name}»")
+        if self.mode == "show" and self.show_started is None:
+            self.show_started = time.monotonic()
         try:
             self._load_into(deck, t, from_s)
         except Exception as e:
@@ -852,6 +940,67 @@ class MainWindow(QMainWindow):
         self.add_log(f"«{t.name}» закреплён за {names[t.post]}" if t.post else f"«{t.name}»: пост не закреплён (свободная дека)")
         self._load_track_tab()
 
+    # ---------- сэмплер
+    def refresh_pads(self):
+        active = self.engine.active_pads()
+        for k, b in enumerate(self.pad_btns):
+            pd = self.show_.pads[k]
+            key = f"Ctrl+{(k + 1) % 10}" if k < 10 else f"пэд {k + 1}"
+            name = pd["name"] if pd else ("+ назначить" if self.mode == "reh" else "—")
+            txt = f"{key}\n{name}"
+            if b.text() != txt:
+                b.setText(txt)
+            on = k in active
+            style = ("background:#3A2A0F;border:1px solid #F5A524;color:#FFFFFF" if on else
+                     "background:#1E232C" if pd else "background:#12151B;color:#6B7385;border:1px dashed #3A4150")
+            if b.property("st") != style:
+                b.setStyleSheet(style)
+                b.setProperty("st", style)
+
+    def pad_click(self, k):
+        pd = self.show_.pads[k]
+        if not pd:
+            if self.mode == "reh":
+                self._assign_pad(k)
+            return
+        try:
+            data = self.cache.get(pd["path"])
+        except Exception as e:
+            self.add_log(f"Сэмплер: не удалось открыть «{pd['name']}»: {e}")
+            return
+        gain = 0.8 * 10 ** (float(pd.get("gain_db", 0)) / 20)
+        self.engine.play_shot(data, gain, self.cfg.get("sampler_post", "A"), pad=k)
+        self.add_log(f"Сэмплер: {pd['name']}")
+
+    def _assign_pad(self, k):
+        ext = " ".join("*" + e for e in sorted(AUDIO_EXT))
+        p, _ = QFileDialog.getOpenFileName(self, f"Звук для пэда {k + 1}", "", f"Аудио ({ext})")
+        if p:
+            from .model import parse_name
+            self.show_.pads[k] = {"path": p, "name": parse_name(p)[1], "gain_db": 0.0}
+            self.cache.preload([p])
+            self.refresh_pads()
+            self.add_log(f"Сэмплер: пэд {k + 1} — «{self.show_.pads[k]['name']}»")
+
+    def pad_menu(self, k):
+        if self.mode != "reh":
+            return
+        m = QMenu(self)
+        a1 = m.addAction("Назначить файл…")
+        a2 = m.addAction("Очистить") if self.show_.pads[k] else None
+        r = m.exec(self.pad_btns[k].mapToGlobal(self.pad_btns[k].rect().center()))
+        if r is a1:
+            self._assign_pad(k)
+        elif a2 is not None and r is a2:
+            self.show_.pads[k] = None
+            self.refresh_pads()
+
+    def fade_all(self):
+        sec = float(self.cfg.get("fade_out_sec", 2.0)) or 2.0
+        for d in ("A", "B"):
+            if self.engine.fade_out(d, sec):
+                self.add_log(f"{POST_NAME[d]}: затухание {sec:g} с (всё)")
+
     def fade_active(self):
         """F: плавно увести играющий пост (выбранный трек, иначе активный пост; если играют оба — оба)."""
         sec = float(self.cfg.get("fade_out_sec", 2.0)) or 2.0
@@ -865,6 +1014,7 @@ class MainWindow(QMainWindow):
                 self.add_log(f"{POST_NAME[d]}: затухание {sec:g} с")
 
     def stop_all(self):
+        self.engine.stop_shots()
         for d in ("A", "B"):
             self.engine.stop(d)
         self.pending = None
@@ -888,7 +1038,8 @@ class MainWindow(QMainWindow):
 
     def _load_track_tab(self):
         t = self._cur_track()
-        ws = [self.tr_note, self.tr_in, self.tr_out, self.tr_chain, self.tr_delay]
+        ws = [self.tr_note, self.tr_in, self.tr_out, self.tr_chain, self.tr_delay,
+              self.tr_fadein, self.tr_level, self.tr_loop, self.tr_fadeoth]
         for w in ws:
             w.blockSignals(True)
         if t:
@@ -902,6 +1053,10 @@ class MainWindow(QMainWindow):
             self.tr_chain.setMaximum(len(self.show_.tracks))
             self.tr_chain.setValue(ci + 1 if ci >= 0 else 0)
             self.tr_delay.setValue(t.chain_delay)
+            self.tr_fadein.setValue(t.fade_in)
+            self.tr_level.setValue(t.level_db)
+            self.tr_loop.setChecked(t.loop)
+            self.tr_fadeoth.setChecked(t.fade_others)
             g = t.norm_gain
             db = 20 * math.log10(g) if g > 0 else 0
             self.tr_info.setText(f"Сделано автоматически: громкость {db:+.1f} дБ, IN/OUT по краям тишины. Файл: {t.path}")
@@ -971,6 +1126,19 @@ class MainWindow(QMainWindow):
         if t is self._cur_track():
             self._load_track_tab()
         self.add_log(f"«{t.name}»: {'IN' if which == 'in' else 'OUT'} = {fmt(sec, True)}")
+
+    def _set_opt(self, key, value):
+        t = self._cur_track()
+        if not t or self.mode != "reh":
+            return
+        setattr(t, key, value)
+        for d in ("A", "B"):                     # применить к уже загруженному треку
+            if self.engine.decks[d].uid == t.uid:
+                if key == "level_db":
+                    self.engine.set_param(d, norm=self._track_gain(t))
+                elif key == "loop":
+                    self.engine.set_param(d, loop=value)
+        self._refresh_row(self.cursor)
 
     def _chain_changed(self):
         t = self._cur_track()
@@ -1095,6 +1263,8 @@ class MainWindow(QMainWindow):
         self.refresh_playlist()
         self.cfg["last_show"] = p
         self.cfg.save()
+        self.cache.preload([pd["path"] for pd in self.show_.pads if pd])
+        self.refresh_pads()
         self.add_log(f"Открыт спектакль: {Path(p).name}")
 
     def save_show(self, as_new=False):
@@ -1130,6 +1300,14 @@ class MainWindow(QMainWindow):
                 n += 1
             exp.playlists.append(Playlist(pl.name, items))
         exp.current = self.show_.current
+        pdir = dst / "_сэмплер"
+        for k, pd in enumerate(self.show_.pads):
+            if pd and Path(pd["path"]).exists():
+                pdir.mkdir(exist_ok=True)
+                target = pdir / Path(pd["path"]).name
+                if not target.exists():
+                    shutil.copy2(pd["path"], target)
+                exp.pads[k] = {**pd, "path": str(target)}
         exp.save(dst / "Спектакль.sq7show")
         self.add_log(f"Экспорт: {dst} ({len(exp.playlists)} плейлистов, {n} треков, заметки и посты)")
 
@@ -1275,6 +1453,8 @@ class MainWindow(QMainWindow):
         if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox)) and e.key() != Qt.Key_Escape:
             return False
         k = e.key()
+        # клавиша F работает и в русской раскладке (там она «А»)
+        is_f = k == Qt.Key_F or e.nativeVirtualKey() == 0x46 or e.text().lower() in ("f", "а")
         if e.isAutoRepeat() and k in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
             return True
         if k == Qt.Key_Down:
@@ -1285,8 +1465,12 @@ class MainWindow(QMainWindow):
             self.start(self.cursor)
         elif k == Qt.Key_Space:
             self.pause_toggle()
-        elif k == Qt.Key_F and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+        elif is_f and e.modifiers() & Qt.ShiftModifier:
+            self.fade_all()
+        elif is_f and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
             self.fade_active()
+        elif Qt.Key_0 <= k <= Qt.Key_9 and e.modifiers() & Qt.ControlModifier:
+            self.pad_click((k - Qt.Key_1) % 10)
         elif k == Qt.Key_F1:
             HelpDialog(self).exec()
         elif k == Qt.Key_Escape:
@@ -1378,6 +1562,12 @@ class MainWindow(QMainWindow):
                 self.remote_lbl.setText(f"Пульт с телефона: откройте http://<адрес ПК>:{self.remote.port} · PIN {self.remote.pin}")
         # статусы в плейлисте (раз в 200 мс)
         if int(now * 5) != int((now - dt) * 5):
+            self.refresh_pads()
+            if self.show_started is not None:
+                el = int(now - self.show_started)
+                self.show_timer.setText(f"спектакль {el // 3600}:{el // 60 % 60:02d}:{el % 60:02d}")
+            elif self.show_timer.text():
+                self.show_timer.setText("")
             for i, tr in enumerate(self.show_.tracks):
                 it = self.tree.topLevelItem(i)
                 if it is None:
