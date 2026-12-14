@@ -61,6 +61,7 @@ class TrackItem:
     level_db: float = 0.0         # уровень трека, дБ (поверх выравнивания)
     loop: bool = False            # зациклить IN–OUT (фон), уводится клавишей F
     fade_others: bool = False     # при запуске плавно увести другой пост
+    color: str = None             # цветная метка строки (сцена, акт)
 
     @classmethod
     def from_path(cls, path):

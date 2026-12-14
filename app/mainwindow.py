@@ -23,12 +23,17 @@ from .model import Show, AUDIO_EXT
 from .remote import RemoteServer
 from .settings_dialog import SettingsDialog
 from .sq7 import SQ7Link
+from .extras import ExtrasMixin
 from .widgets import (DeckWidget, PlaylistTree, PlaylistTabs, BigCountdown, chip, set_chip, fmt, DECK_COLORS,
                       POST_NAME, POST_SHORT, HelpDialog, app_icon)
 
 STYLE = """
 QWidget{background:#0E1014;color:#E8EAED;font-family:'Segoe UI',Inter,sans-serif;font-size:13px}
 QLabel,QCheckBox{background:transparent}
+QCheckBox::indicator{width:16px;height:16px;border:1px solid #6B7385;border-radius:4px;background:#0E1014}
+QCheckBox::indicator:checked{background:#5B8DEF;border-color:#5B8DEF}
+QCheckBox::indicator:disabled{border-color:#3A4150}
+QToolTip{background:#161A21;color:#E8EAED;border:1px solid #3A4150}
 QFrame#card{background:#161A21;border:1px solid #262B35;border-radius:12px}
 QPushButton{background:#1E232C;border:1px solid #3A4150;border-radius:8px;padding:6px 12px;font-weight:600}
 QPushButton:hover{background:#262C37} QPushButton:disabled{color:#5B6170}
@@ -50,7 +55,7 @@ class Bridge(QObject):
     log = Signal(str)
 
 
-class MainWindow(QMainWindow):
+class MainWindow(ExtrasMixin, QMainWindow):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
@@ -86,6 +91,7 @@ class MainWindow(QMainWindow):
         self.audacity = aud.AudacityBridge(lambda: self.cfg.get("audacity_exe"), self.add_log)
 
         self._build_ui()
+        self._build_extras()
         self._open_audio()
         self.sq = SQ7Link(cfg, on_status=self.bridge.sqStatus.emit, on_log=self.bridge.log.emit)
         self.sq.start()
@@ -162,11 +168,12 @@ class MainWindow(QMainWindow):
         self.show_timer.setToolTip("Сколько идёт спектакль (с первого запуска в режиме «Спектакль»)")
         self.show_timer.setStyleSheet("color:#9AA3B2;font-family:Consolas,monospace;font-size:13px;background:transparent")
         h.addWidget(self.show_timer)
-        b = QPushButton("Большой отсчёт")
+        b = QPushButton("⛶ Отсчёт")
         b.setFocusPolicy(Qt.NoFocus)
         b.clicked.connect(self.open_big)
         h.addWidget(b)
         h.addStretch(1)
+        self._topbar_layout = h
         self.sq_lbl = chip("Пульт: поиск…", "info")
         h.addWidget(self.sq_lbl)
         b = QPushButton("Настройки")
@@ -237,6 +244,7 @@ class MainWindow(QMainWindow):
         self.pl_tabs.tabCloseRequested.connect(self._close_playlist)
         self.pl_tabs.renameRequested.connect(self._rename_playlist)
         lv.addWidget(self.pl_tabs)
+        self._left_layout = lv
         self.tree = PlaylistTree()
         self.tree.currentItemChanged.connect(self._tree_current)
         self.tree.itemDoubleClicked.connect(lambda it, c: self.start(self.tree.indexOfTopLevelItem(it)))
@@ -753,6 +761,8 @@ class MainWindow(QMainWindow):
         if self.show_.tracks:
             self.tree.setCurrentItem(self.tree.topLevelItem(self.cursor))
         self.tree.blockSignals(False)
+        if hasattr(self, "search"):
+            self._apply_filter()
         self.refresh_tabs()
         self._load_track_tab()
         self._preload_next()
@@ -782,6 +792,7 @@ class MainWindow(QMainWindow):
         if ci >= 0:
             opts.append(f"↪ {ci + 1} через {t.chain_delay:g} с")
         it.setText(3, "  ".join(opts))
+        self._decorate_row(t, it)
         it.setText(5, fmt(t.length) if t.analyzed else "…")
         it.setToolTip(2, t.path)
 
@@ -807,7 +818,10 @@ class MainWindow(QMainWindow):
         if not self.show_.tracks:
             return
         self.cursor = max(0, min(len(self.show_.tracks) - 1, i))
-        self.tree.setCurrentItem(self.tree.topLevelItem(self.cursor))
+        it = self.tree.topLevelItem(self.cursor)
+        self.tree.setCurrentItem(it)
+        if it is not None:
+            self.tree.scrollToItem(it)
 
     def _reorder(self, uids):
         order = {u: k for k, u in enumerate(uids)}
@@ -823,6 +837,7 @@ class MainWindow(QMainWindow):
         for d in ("A", "B"):
             if self.engine.decks[d].uid == t.uid:
                 self.eject(d, quiet=True)
+        self.push_undo(t, self.cursor, self.show_.pl)
         self.show_.tracks.pop(self.cursor)
         for x in self.show_.tracks:
             if x.chain_to == t.uid:
@@ -873,6 +888,7 @@ class MainWindow(QMainWindow):
         self.engine.load(deck, data, t.uid, t.in_s, t.out_s, self._track_gain(t),
                          float(self.cfg.get("fade_out_sec", 2.0)), t.loop)
         self.decks[deck].wave.set_track(res["peaks"], res["rms"], t.dur, t.in_s, t.out_s, t.name)
+        self.decks[deck].wave.set_fades(t.fade_in, float(self.cfg.get("fade_out_sec", 2.0)), t.loop)
         if play:
             self.engine.play(deck, pos, fade_in=t.fade_in if pos is None else 0.0)
         elif pos is not None:
@@ -884,6 +900,8 @@ class MainWindow(QMainWindow):
 
     def start(self, i, from_s=None):
         if i < 0 or i >= len(self.show_.tracks):
+            return
+        if from_s is None and not self.go_guard():
             return
         self.start_track(self.show_.tracks[i], from_s, label=f"{i + 1}. ")
         if self.cfg.get("auto_advance"):
@@ -1015,6 +1033,9 @@ class MainWindow(QMainWindow):
 
     def stop_all(self):
         self.engine.stop_shots()
+        if self.pfl is not None:
+            self.pfl.close()
+            self.pfl, self.pfl_uid = None, None
         for d in ("A", "B"):
             self.engine.stop(d)
         self.pending = None
@@ -1027,6 +1048,9 @@ class MainWindow(QMainWindow):
             self.add_log(f"{POST_NAME[d]}: трек выгружен")
 
     def seek(self, d, sec):
+        if self.mode == "show" and self.cfg.get("show_seek_lock"):
+            self.add_log("Перемотка кликом выключена в режиме «Спектакль» (меню «Воспроизведение»)")
+            return
         self.engine.seek(d, sec, play=True)
         self.active = d
         self.add_log(f"{POST_NAME[d]}: играть с {fmt(sec)}")
@@ -1138,6 +1162,7 @@ class MainWindow(QMainWindow):
                     self.engine.set_param(d, norm=self._track_gain(t))
                 elif key == "loop":
                     self.engine.set_param(d, loop=value)
+                self.decks[d].wave.set_fades(t.fade_in, float(self.cfg.get("fade_out_sec", 2.0)), t.loop)
         self._refresh_row(self.cursor)
 
     def _chain_changed(self):
@@ -1263,7 +1288,9 @@ class MainWindow(QMainWindow):
         self.refresh_playlist()
         self.cfg["last_show"] = p
         self.cfg.save()
-        self.cache.preload([pd["path"] for pd in self.show_.pads if pd])
+        self.cache.preload([pd["path"] for pd in self.show_.pads if pd and Path(pd["path"]).exists()])
+        self.remember_recent(p)
+        self._check_missing()
         self.refresh_pads()
         self.add_log(f"Открыт спектакль: {Path(p).name}")
 
@@ -1275,7 +1302,9 @@ class MainWindow(QMainWindow):
                 return
         self.show_.save(p)
         self.cfg["last_show"] = p
+        self.remember_recent(p)
         self.cfg.save()
+        self.setWindowTitle(f"{APP_NAME} — {Path(p).stem}")
         self.add_log(f"Спектакль сохранён: {Path(p).name}")
 
     def export_show(self):
@@ -1487,6 +1516,8 @@ class MainWindow(QMainWindow):
             self.assign_post(None)
         elif k == Qt.Key_Delete and self.mode == "reh" and fw is self.tree:
             self.delete_current()
+        elif self._extra_key(e, k, fw):
+            pass
         else:
             return False
         return True
@@ -1563,6 +1594,7 @@ class MainWindow(QMainWindow):
         # статусы в плейлисте (раз в 200 мс)
         if int(now * 5) != int((now - dt) * 5):
             self.refresh_pads()
+            self._extras_tick(now)
             if self.show_started is not None:
                 el = int(now - self.show_started)
                 self.show_timer.setText(f"спектакль {el // 3600}:{el // 60 % 60:02d}:{el % 60:02d}")

@@ -46,6 +46,11 @@ class SettingsDialog(QDialog):
         self.bs.setCurrentText(str(cfg.get("blocksize", 512)))
         f1.addRow("Устройство вывода:", self.dev)
         f1.addRow("Резервное устройство:", self.bdev)
+        self.pdev = QComboBox()
+        self.pdev.addItems(["(нет — предпрослушка выключена)"] + labels[1:])
+        if cfg.get("pfl_device") in labels:
+            self.pdev.setCurrentIndex(labels.index(cfg["pfl_device"]))
+        f1.addRow("Наушники (предпрослушка, P):", self.pdev)
         f1.addRow("", self.asio)
         f1.addRow("Частота:", self.sr)
         f1.addRow("Буфер (сэмплов):", self.bs)
@@ -158,6 +163,7 @@ class SettingsDialog(QDialog):
         c = self.cfg
         c["audio_device"] = "" if self.dev.currentIndex() == 0 else self.dev.currentText()
         c["backup_device"] = "" if self.bdev.currentIndex() == 0 else self.bdev.currentText()
+        c["pfl_device"] = "" if self.pdev.currentIndex() == 0 else self.pdev.currentText()
         c["use_asio"] = self.asio.isChecked()
         c["samplerate"] = int(self.sr.currentText())
         c["blocksize"] = int(self.bs.currentText())

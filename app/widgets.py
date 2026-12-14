@@ -34,6 +34,9 @@ class WaveformView(QWidget):
         self.in_s = self.out_s = 0.0
         self.pos = 0.0
         self.title = ""
+        self.fade_in = 0.0
+        self.fade_out = 0.0
+        self.loop = False
         self._cache = None
         self.setMinimumHeight(110)
         self.setCursor(Qt.CrossCursor)
@@ -52,6 +55,10 @@ class WaveformView(QWidget):
 
     def set_in_out(self, in_s, out_s):
         self.in_s, self.out_s = in_s, out_s
+        self.update()
+
+    def set_fades(self, fade_in, fade_out, loop=False):
+        self.fade_in, self.fade_out, self.loop = fade_in, fade_out, loop
         self.update()
 
     def set_pos(self, pos):
@@ -132,6 +139,16 @@ class WaveformView(QWidget):
         p.fillRect(QRectF(xp, top, r.width() - xp, h), QColor(14, 16, 20, 110))
         p.fillRect(QRectF(0, top, xi, h), QColor(0, 0, 0, 150))
         p.fillRect(QRectF(xo, top, r.width() - xo, h), QColor(0, 0, 0, 150))
+        # нарастание и затухание — наклонные линии, петля — значок
+        if self.fade_in > 0:
+            p.setPen(QPen(QColor(250, 204, 21, 200), 1.5, Qt.DashLine))
+            p.drawLine(QPointF(xi, top + h), QPointF(self._x(self.in_s + self.fade_in), top))
+        if self.fade_out > 0 and not self.loop:
+            p.setPen(QPen(QColor(248, 113, 113, 200), 1.5, Qt.DashLine))
+            p.drawLine(QPointF(self._x(max(self.in_s, self.out_s - self.fade_out)), top), QPointF(xo, top + h))
+        if self.loop:
+            p.setPen(QColor("#FACC15"))
+            p.drawText(QRectF(xo - 70, top + 2, 64, 16), Qt.AlignRight, "⟲ петля")
         p.setPen(QPen(QColor("#4ADE80"), 2))
         p.drawLine(QPointF(xi, top), QPointF(xi, top + h))
         p.setPen(QPen(QColor("#F87171"), 2))
@@ -485,6 +502,15 @@ def _help_dialog_class():
             ("1 / 2", "закрепить трек за 1-м / 2-м постом, повторно — снять"),
             ("0", "снять закрепление"),
             ("F11", "большой отсчёт на весь экран"),
+            ("P", "предпрослушка выбранного трека в наушниках"),
+            ("Home / End", "к первому / последнему треку"),
+            ("PageUp / PageDown", "на 10 треков вверх / вниз"),
+            ("Ctrl + ← / →", "предыдущий / следующий плейлист"),
+            ("Ctrl + K", "поиск по плейлисту"),
+            ("Ctrl + D / Ctrl + Z", "дублировать трек / вернуть удалённый"),
+            ("Ctrl + S / Ctrl + O", "сохранить / открыть спектакль"),
+            ("Ctrl + P", "печать партитуры спектакля"),
+            ("Правая кнопка по треку", "меню: пост, цвет, Audacity, папка, найти файл"),
             ("Delete", "убрать трек из плейлиста (репетиция)"),
             ("Клик по волне", "играть с этого места"),
             ("Ctrl + клик", "поставить IN (начало)"),

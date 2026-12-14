@@ -307,6 +307,7 @@ class Engine:
         self.lock = threading.Lock()
         self.events = queue.Queue()
         self.shots = []
+        self.master = 1.0
         self.stream = None
         self.channels = 0
         self.device_name = ""
@@ -462,6 +463,8 @@ class Engine:
                     d.ended = False
                     self.events.put(("ended", d.name, d.uid))
             self._mix_shots(outdata, frames)
+        if self.master != 1.0:
+            outdata *= self.master
         np.clip(outdata, -1.0, 1.0, out=outdata)
 
     def _mix_shots(self, outdata, frames):
