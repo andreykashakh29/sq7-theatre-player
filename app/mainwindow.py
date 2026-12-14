@@ -23,7 +23,7 @@ from .model import Show, AUDIO_EXT
 from .remote import RemoteServer
 from .settings_dialog import SettingsDialog
 from .sq7 import SQ7Link
-from .extras import ExtrasMixin, ExtrasMixin2, ExtrasMixin3
+from .extras import ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4
 from .widgets import (DeckWidget, PlaylistTree, PlaylistTabs, BigCountdown, chip, set_chip, fmt, DECK_COLORS,
                       POST_NAME, POST_SHORT, HelpDialog, app_icon)
 
@@ -56,7 +56,7 @@ class Bridge(QObject):
     sqParam = Signal(int, int, int)
 
 
-class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
+class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWindow):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
@@ -95,6 +95,7 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
         self._build_extras()
         self._build_extras2()
         self._build_extras3()
+        self._build_extras4()
         self._open_audio()
         self.sq = SQ7Link(cfg, on_status=self.bridge.sqStatus.emit, on_log=self.bridge.log.emit,
                           on_param=self.bridge.sqParam.emit)
@@ -802,6 +803,11 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
             opts.append("↘ уводит другой")
         if t.level_db:
             opts.append(f"{t.level_db:+g} дБ")
+        if t.marks:
+            np_ = sum(1 for m in t.marks if m.get("pause"))
+            opts.append(f"⚑ {len(t.marks)}" + (f" (⏸{np_})" if np_ else ""))
+        if t.scene:
+            opts.append(f"🎛 сц.{t.scene}")
         if ci >= 0:
             opts.append(f"↪ {ci + 1} через {t.chain_delay:g} с")
         it.setText(3, "  ".join(opts))
@@ -899,9 +905,11 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
         res = self._ensure_analysis(t)
         data = self.cache.get(t.path)
         self.engine.load(deck, data, t.uid, t.in_s, t.out_s, self._track_gain(t),
-                         float(self.cfg.get("fade_out_sec", 2.0)), t.loop)
+                         float(self.cfg.get("fade_out_sec", 2.0)), t.loop,
+                         [m["t"] for m in t.marks if m.get("pause")])
         self.decks[deck].wave.set_track(res["peaks"], res["rms"], t.dur, t.in_s, t.out_s, t.name)
         self.decks[deck].wave.set_fades(t.fade_in, float(self.cfg.get("fade_out_sec", 2.0)), t.loop)
+        self.decks[deck].wave.set_marks(t.marks)
         if play:
             self.engine.play(deck, pos, fade_in=t.fade_in if pos is None else 0.0)
         elif pos is not None:
@@ -929,6 +937,8 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
                 self.add_log(f"{POST_NAME[other]}: уводится при запуске «{t.name}»")
         if self.mode == "show" and self.show_started is None:
             self.show_started = time.monotonic()
+        if t.scene:
+            self.sq.recall_scene(t.scene)
         try:
             self._load_into(deck, t, from_s)
         except Exception as e:
@@ -1094,6 +1104,8 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
             self.tr_level.setValue(t.level_db)
             self.tr_loop.setChecked(t.loop)
             self.tr_fadeoth.setChecked(t.fade_others)
+            if hasattr(self, "mark_list"):
+                self._fill_marks(t)
             g = t.norm_gain
             db = 20 * math.log10(g) if g > 0 else 0
             self.tr_info.setText(f"Сделано автоматически: громкость {db:+.1f} дБ, IN/OUT по краям тишины. Файл: {t.path}")
@@ -1549,6 +1561,8 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
             self.assign_post(None)
         elif k == Qt.Key_Delete and self.mode == "reh" and fw is self.tree:
             self.delete_current()
+        elif (k == Qt.Key_M or e.nativeVirtualKey() == 0x4D) and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            self.add_mark_here()
         elif k == Qt.Key_BracketLeft or e.nativeVirtualKey() == 0xDB:
             self.set_point_here("in")
         elif k == Qt.Key_BracketRight or e.nativeVirtualKey() == 0xDD:
@@ -1575,6 +1589,11 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
         while not self.engine.events.empty():
             ev, d, uid = self.engine.events.get()
             t = self.show_.by_uid(uid)
+            if t and ev == "mark":
+                s_ = self.engine.snapshot(d)
+                m_ = next((m for m in t.marks if abs(m["t"] - s_["pos"]) < 0.05), None)
+                self.add_log(f"{POST_NAME[d]}: автопауза у метки «{m_['text'] if m_ else ''}» — пробел продолжит")
+                continue
             if t:
                 self.add_log(f"{POST_NAME[d]}: «{t.name}» закончился")
                 if t.chain_to and self.show_.by_uid(t.chain_to):
@@ -1650,6 +1669,8 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
             self._extras2_tick(now)
             if hasattr(self, "show_notes"):
                 self._sync_show_notes()
+            if hasattr(self, "night"):
+                self._extras4_tick(now)
             for i, tr in enumerate(self.show_.tracks):
                 it = self.tree.topLevelItem(i)
                 if it is None:

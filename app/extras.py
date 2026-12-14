@@ -605,6 +605,8 @@ class ExtrasMixin2:
         for d in ("A", "B"):
             if d != deck:
                 self.engine.fade_out(d, sec)
+        if t.scene:
+            self.sq.recall_scene(t.scene)
         try:
             self._load_into(deck, t, play=False)
             self.engine.play(deck, None, fade_in=sec)
@@ -891,3 +893,321 @@ class ExtrasMixin3:
                 shutil.copy2(p, d / f"{today}_00-00 авто при открытии.sq7show")
         except Exception:
             pass
+
+
+# ====================================================================== версия 0.9
+from PySide6.QtCore import QTimer as _QTimer
+from PySide6.QtGui import QPainter as _QPainter
+from PySide6.QtWidgets import (QWidget as _QWidget, QVBoxLayout as _QVBox, QGroupBox as _QGroup,
+                               QListWidget as _QList, QListWidgetItem as _QItem, QSpinBox as _QSpin,
+                               QGridLayout as _QGrid, QProgressBar as _QBar, QProgressDialog as _QProg)
+
+
+class NightOverlay(_QWidget):
+    """Ночной режим: поверх окна «умножает» цвета на тёмно-красный — экран не слепит в рубке."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.hide()
+
+    def paintEvent(self, e):
+        p = _QPainter(self)
+        p.setCompositionMode(_QPainter.CompositionMode_Multiply)
+        p.fillRect(self.rect(), QColor(190, 70, 60))
+        p.end()
+
+
+class PrompterWindow(_QWidget):
+    """Окно суфлёра для второго монитора: оба поста крупно, метки, следующий трек и заметка."""
+
+    def __init__(self, main):
+        super().__init__(None, Qt.Window)
+        self.main = main
+        self.setWindowTitle("Суфлёр — SQ7 Theatre Player")
+        self.setStyleSheet("background:#07080B;color:#E8EAED")
+        v = _QVBox(self)
+        v.setContentsMargins(30, 20, 30, 20)
+        self.clock = QLabel()
+        self.clock.setStyleSheet("font-size:22px;color:#9AA3B2;font-family:Consolas,monospace")
+        self.clock.setAlignment(Qt.AlignRight)
+        v.addWidget(self.clock)
+        g = _QGrid()
+        self.cells = {}
+        for col, d in enumerate(("A", "B")):
+            from .widgets import DECK_COLORS
+            box = QLabel()
+            box.setAlignment(Qt.AlignCenter)
+            box.setWordWrap(True)
+            box.setStyleSheet(f"border:2px solid {DECK_COLORS[d]['edge']};border-radius:16px;padding:16px")
+            g.addWidget(box, 0, col)
+            self.cells[d] = box
+        v.addLayout(g, 3)
+        self.next = QLabel()
+        self.next.setWordWrap(True)
+        self.next.setAlignment(Qt.AlignCenter)
+        self.next.setStyleSheet("font-size:30px;color:#FEF3C7;border-top:1px solid #262B35;padding-top:14px")
+        v.addWidget(self.next, 1)
+        hint = QLabel("Esc — закрыть · F11 — во весь экран")
+        hint.setStyleSheet("color:#4B5363;font-size:12px")
+        v.addWidget(hint)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.close()
+        elif e.key() == Qt.Key_F11:
+            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def refresh(self, blink):
+        m = self.main
+        self.clock.setText(datetime.now().strftime("%H:%M:%S"))
+        for d, box in self.cells.items():
+            s = m.engine.snapshot(d)
+            t = m.show_.by_uid(s["uid"]) if s["loaded"] else None
+            if not t:
+                box.setText(f"<div style='font-size:26px;color:#6B7385'>{POST_NAME[d]}</div>"
+                            f"<div style='font-size:40px;color:#3A4150'>пусто</div>")
+                continue
+            left = s["out"] - s["pos"]
+            state = "играет" if s["playing"] else "пауза"
+            col = "#EF4444" if s["playing"] and left < 30 else "#E8EAED" if s["playing"] else "#9AA3B2"
+            mk = m.next_mark(t, s["pos"])
+            mk_html = ""
+            if mk:
+                dt = mk["t"] - s["pos"]
+                mc = "#FACC15" if dt > 5 or not blink else "#07080B"
+                mk_html = (f"<div style='font-size:30px;color:{mc}'>до метки «{html.escape(mk['text'])}»"
+                           f"{' ⏸' if mk.get('pause') else ''}: {fmt(dt)}</div>")
+            box.setText(f"<div style='font-size:26px;color:#9AA3B2'>{POST_NAME[d]} · {state}</div>"
+                        f"<div style='font-size:34px;font-weight:700'>{html.escape(t.name)}</div>"
+                        f"<div style='font-size:120px;font-weight:700;font-family:Consolas;color:{col}'>−{fmt(left)}</div>"
+                        + mk_html)
+        cur = m._cur_track()
+        if cur:
+            note = f"<br><span style='font-size:26px;color:#FCD34D'>{html.escape(cur.note)}</span>" if cur.note.strip() else ""
+            self.next.setText(f"Далее: {m.cursor + 1}. {html.escape(cur.name)}{note}")
+        else:
+            self.next.setText("")
+
+
+class ExtrasMixin4:
+    def _build_extras4(self):
+        self.prompter = None
+        self.night = NightOverlay(self.centralWidget())
+        self._blink = False
+        mb = self.menuBar()
+        menus = {a.text(): a.menu() for a in mb.actions()}
+        view, filem = menus["Вид"], menus["Файл"]
+        a = QAction("Окно суфлёра (второй экран)", self)
+        a.setShortcut(QKeySequence("Ctrl+F12"))
+        a.triggered.connect(self.open_prompter)
+        view.addAction(a)
+        self.act_night = QAction("Ночной режим (красный, приглушённый)", self)
+        self.act_night.setCheckable(True)
+        self.act_night.setShortcut(QKeySequence("Ctrl+Shift+N"))
+        self.act_night.triggered.connect(self.toggle_night)
+        view.addAction(self.act_night)
+        first = filem.actions()[2]
+        a = QAction("Перенести спектакль на флешку…", self)
+        a.triggered.connect(self.export_show)
+        filem.insertAction(first, a)
+        a = QAction("Забрать спектакль с флешки на этот ПК…", self)
+        a.triggered.connect(self.import_from_usb)
+        filem.insertAction(first, a)
+        # индикатор общего выхода рядом с громкостью
+        self.out_meter = _QBar()
+        self.out_meter.setRange(0, 100)
+        self.out_meter.setTextVisible(False)
+        self.out_meter.setFixedSize(60, 6)
+        self.out_meter.setToolTip("Уровень на выходе программы (оба поста и сэмплер)")
+        self.out_meter.setStyleSheet("QProgressBar{background:#0E1014;border:0;border-radius:3px}"
+                                     "QProgressBar::chunk{background:#22C55E;border-radius:3px}")
+        h = self._topbar_layout
+        h.insertWidget(h.indexOf(self.wall), self.out_meter)
+        # блок «Метки и сцена» во вкладке «Трек»
+        tw = self.tabs.widget(self.tabs.indexOf(self.tr_name.parentWidget()))
+        box = _QGroup("Метки в треке и сцена пульта")
+        bv = _QVBox(box)
+        self.mark_list = _QList()
+        self.mark_list.setMaximumHeight(110)
+        self.mark_list.setToolTip("Галочка — автопауза в этой метке. Двойной щелчок — переименовать.")
+        self.mark_list.itemChanged.connect(self._mark_item_changed)
+        self.mark_list.itemDoubleClicked.connect(self._mark_rename)
+        bv.addWidget(self.mark_list)
+        r = QHBoxLayout()
+        self.btn_mark = QPushButton("+ Метка здесь (M)")
+        self.btn_mark.clicked.connect(self.add_mark_here)
+        self.btn_mark_go = QPushButton("Играть с метки")
+        self.btn_mark_go.clicked.connect(self.play_from_mark)
+        self.btn_mark_del = QPushButton("Удалить")
+        self.btn_mark_del.clicked.connect(self.delete_mark)
+        for b in (self.btn_mark, self.btn_mark_go, self.btn_mark_del):
+            r.addWidget(b)
+        bv.addLayout(r)
+        r2 = QHBoxLayout()
+        r2.addWidget(QLabel("При запуске вызвать сцену пульта №"))
+        self.tr_scene = _QSpin()
+        self.tr_scene.setRange(0, 300)
+        self.tr_scene.setSpecialValueText("нет")
+        self.tr_scene.valueChanged.connect(lambda v: self._set_opt("scene", v))
+        r2.addWidget(self.tr_scene)
+        r2.addStretch(1)
+        bv.addLayout(r2)
+        lay = tw.layout()
+        lay.insertWidget(lay.count() - 1, box)
+        self.track_edit_widgets += [self.btn_mark, self.btn_mark_del, self.tr_scene]
+
+    # ---------- ночной режим, суфлёр, индикатор
+    def toggle_night(self):
+        on = self.act_night.isChecked()
+        self.night.setGeometry(self.centralWidget().rect())
+        self.night.setVisible(on)
+        self.night.raise_()
+        self.cfg["night"] = on
+
+    def open_prompter(self):
+        if self.prompter is None:
+            self.prompter = PrompterWindow(self)
+        screens = QApplication.screens()
+        if len(screens) > 1:
+            other = next((s for s in screens if s != self.screen()), screens[-1])
+            self.prompter.setGeometry(other.geometry())
+            self.prompter.showFullScreen()
+        else:
+            self.prompter.resize(1100, 700)
+            self.prompter.show()
+        self.prompter.raise_()
+
+    def _extras4_tick(self, now):
+        self._blink = not self._blink
+        if self.night.isVisible():
+            self.night.setGeometry(self.centralWidget().rect())
+            self.night.raise_()
+        self.out_meter.setValue(int(min(1.0, getattr(self.engine, "out_peak", 0.0)) * 100))
+        if self.prompter is not None and self.prompter.isVisible():
+            self.prompter.refresh(self._blink)
+        for d, w in self.decks.items():
+            s = self.engine.snapshot(d)
+            t = self.show_.by_uid(s["uid"]) if s["loaded"] else None
+            mk = self.next_mark(t, s["pos"]) if t else None
+            if mk and s["playing"] and mk["t"] - s["pos"] <= 5:
+                w.state.setText(f"до «{mk['text']}»\n{fmt(mk['t'] - s['pos'])}")
+                w.state.setStyleSheet(f"color:{'#FACC15' if self._blink else '#7A6A20'};font-size:11px;font-weight:700")
+                w._last = None
+            elif w.state.styleSheet().endswith("font-weight:700"):
+                w.state.setStyleSheet("color:#9AA3B2;font-size:11px")
+
+    # ---------- метки
+    @staticmethod
+    def next_mark(t, pos):
+        if not t or not t.marks:
+            return None
+        return next((m for m in sorted(t.marks, key=lambda m: m["t"]) if m["t"] > pos + 0.05), None)
+
+    def _apply_marks(self, t):
+        pauses = [m["t"] for m in t.marks if m.get("pause")]
+        for d in ("A", "B"):
+            if self.engine.decks[d].uid == t.uid:
+                self.engine.set_pauses(d, pauses)
+                self.decks[d].wave.set_marks(t.marks)
+        self._refresh_row(self.show_.index_of(t.uid))
+
+    def _fill_marks(self, t):
+        self.mark_list.blockSignals(True)
+        self.mark_list.clear()
+        if t:
+            for k, m in enumerate(sorted(t.marks, key=lambda m: m["t"])):
+                it = _QItem(f"{fmt(m['t'], True)} · {m['text']}")
+                it.setData(Qt.UserRole, m)
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if m.get("pause") else Qt.Unchecked)
+                self.mark_list.addItem(it)
+            self.tr_scene.blockSignals(True)
+            self.tr_scene.setValue(int(t.scene or 0))
+            self.tr_scene.blockSignals(False)
+        self.mark_list.blockSignals(False)
+
+    def add_mark_here(self):
+        if self.mode != "reh":
+            return
+        t = self._cur_track()
+        if not t:
+            return
+        pos = None
+        for d in ("A", "B"):
+            s = self.engine.snapshot(d)
+            if s["uid"] == t.uid and s["loaded"]:
+                pos = s["pos"]
+        if pos is None:
+            self.add_log("Запустите выбранный трек и нажмите M в нужном месте")
+            return
+        t.marks.append({"t": round(pos, 2), "text": f"Метка {len(t.marks) + 1}", "pause": False})
+        self._apply_marks(t)
+        self._fill_marks(t)
+        self.add_log(f"«{t.name}»: метка на {fmt(pos, True)} (галочка во вкладке «Трек» — автопауза)")
+
+    def _mark_item_changed(self, it):
+        t = self._cur_track()
+        m = it.data(Qt.UserRole)
+        if t and m in t.marks and self.mode == "reh":
+            m["pause"] = it.checkState() == Qt.Checked
+            self._apply_marks(t)
+
+    def _mark_rename(self, it):
+        t = self._cur_track()
+        m = it.data(Qt.UserRole)
+        if not t or m not in t.marks or self.mode != "reh":
+            return
+        name, ok = QInputDialog.getText(self, "Метка", "Название метки:", QLineEdit.Normal, m["text"])
+        if ok and name.strip():
+            m["text"] = name.strip()
+            self._apply_marks(t)
+            self._fill_marks(t)
+
+    def delete_mark(self):
+        t = self._cur_track()
+        it = self.mark_list.currentItem()
+        if t and it and self.mode == "reh":
+            m = it.data(Qt.UserRole)
+            if m in t.marks:
+                t.marks.remove(m)
+                self._apply_marks(t)
+                self._fill_marks(t)
+
+    def play_from_mark(self):
+        t = self._cur_track()
+        it = self.mark_list.currentItem()
+        if not t or not it:
+            return
+        m = it.data(Qt.UserRole)
+        for d in ("A", "B"):
+            if self.engine.snapshot(d)["uid"] == t.uid:
+                self.seek(d, m["t"])
+                return
+        self.start(self.cursor, from_s=m["t"])
+
+    # ---------- флешка
+    def import_from_usb(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Спектакль на флешке", "", "Спектакль (*.sq7show)")
+        if not p:
+            return
+        import shutil
+        src = Path(p).parent
+        dst = Path.home() / "Documents" / "SQ7 спектакли" / src.name
+        if dst.exists() and QMessageBox.question(self, "Спектакль", f"Папка «{dst.name}» уже есть на этом ПК. "
+                                                 "Заменить её?") != QMessageBox.Yes:
+            return
+        files = [f for f in src.rglob("*") if f.is_file()]
+        dlg = _QProg("Копирую спектакль на этот ПК…", "Отмена", 0, len(files), self)
+        dlg.setWindowModality(Qt.WindowModal)
+        for k, f in enumerate(files):
+            if dlg.wasCanceled():
+                return
+            target = dst / f.relative_to(src)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, target)
+            dlg.setValue(k + 1)
+            QApplication.processEvents()
+        self._load_show(str(dst / Path(p).name))
+        self.add_log(f"Спектакль скопирован с флешки в {dst}")

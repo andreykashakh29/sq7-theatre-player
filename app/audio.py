@@ -211,6 +211,8 @@ class Deck:
         self.fi_total = 0          # плавное нарастание при старте трека
         self.fi_left = 0
         self.loop = False          # зациклить между IN и OUT
+        self.pause_marks = []      # кадры, где трек сам встаёт на паузу (автопауза в метке)
+        self.mark_hit = False
 
     # все методы ниже вызываются под замком движка
     def load(self, data, uid, in_s, out_s, norm, fade_sec, loop=False):
@@ -249,8 +251,15 @@ class Deck:
             cnt = n
         else:
             end = min(self.pos + n, self.out_f)
+            stop_here = next((m for m in self.pause_marks if self.pos < m <= end), None)
+            if stop_here is not None:
+                end = stop_here
             cnt = max(0, end - self.pos)
-            if cnt:
+            if cnt and stop_here is not None:      # короткое затухание 10 мс у метки, без щелчка
+                k = min(cnt, int(0.01 * self.sr))
+                out[:cnt] = self.data[self.pos:end]
+                out[cnt - k:cnt] *= np.linspace(1, 0, k, dtype=np.float32)[:, None]
+            if cnt and stop_here is None:
                 out[:cnt] = self.data[self.pos:end]
                 fade = int(min(self.fade_sec * self.sr, max(1, (self.out_f - self.in_f) // 4)))
                 if fade > 0 and end > self.out_f - fade:
@@ -258,6 +267,10 @@ class Deck:
                     g = np.clip((self.out_f - idx) / fade, 0.0, 1.0).astype(np.float32)
                     out[:cnt] *= g[:, None]
             self.pos = end
+            if stop_here is not None:
+                self.playing = self.pausing = False
+                self._cur = 0.0
+                self.mark_hit = True
         if target != self._cur:
             out *= np.linspace(self._cur, target, n, dtype=np.float32)[:, None]
         else:
@@ -280,6 +293,8 @@ class Deck:
                 self.playing = self.pausing = False
                 self._cur = 0.0
         self.peak = float(np.abs(out).max()) if cnt else 0.0
+        if self.mark_hit:
+            return out
         if self.pausing and target == 0.0:
             self.playing = self.pausing = False
         if not self.loop and self.pos >= self.out_f:
@@ -308,6 +323,7 @@ class Engine:
         self.events = queue.Queue()
         self.shots = []
         self.master = 1.0
+        self.out_peak = 0.0
         self.rec_q = None          # запись выхода: очередь блоков стерео-микса
         self.stream = None
         self.channels = 0
@@ -466,10 +482,14 @@ class Engine:
                 if d.ended:
                     d.ended = False
                     self.events.put(("ended", d.name, d.uid))
+                if d.mark_hit:
+                    d.mark_hit = False
+                    self.events.put(("mark", d.name, d.uid))
             self._mix_shots(outdata, frames, rec)
         if self.master != 1.0:
             outdata *= self.master
         np.clip(outdata, -1.0, 1.0, out=outdata)
+        self.out_peak = float(np.abs(outdata).max()) if frames else 0.0
         if rec is not None:
             self.rec_q.put(np.clip(rec * self.master, -1, 1))
 
@@ -533,15 +553,24 @@ class Engine:
         with self.lock:
             any_solo = any(d.solo for d in self.decks.values())
             for d in self.decks.values():
-                if d.render(n, any_solo) is not None and d.ended:
-                    d.ended = False
-                    self.events.put(("ended", d.name, d.uid))
+                if d.render(n, any_solo) is not None:
+                    if d.ended:
+                        d.ended = False
+                        self.events.put(("ended", d.name, d.uid))
+                    if d.mark_hit:
+                        d.mark_hit = False
+                        self.events.put(("mark", d.name, d.uid))
             self._mix_shots(None, n)
 
     # ---------- команды дек (из потока интерфейса)
-    def load(self, deck, data, uid, in_s, out_s, norm, fade_sec, loop=False):
+    def load(self, deck, data, uid, in_s, out_s, norm, fade_sec, loop=False, pauses=()):
         with self.lock:
             self.decks[deck].load(data, uid, in_s, out_s, norm, fade_sec, loop)
+            self.decks[deck].pause_marks = sorted(int(t * self.sr) for t in pauses)
+
+    def set_pauses(self, deck, pauses):
+        with self.lock:
+            self.decks[deck].pause_marks = sorted(int(t * self.sr) for t in pauses)
 
     def play(self, deck, from_s=None, fade_in=0.0):
         with self.lock:

@@ -37,6 +37,7 @@ class WaveformView(QWidget):
         self.pos = 0.0
         self.title = ""
         self.v0, self.v1 = 0.0, 1.0
+        self.marks = []
         self.fade_in = 0.0
         self.fade_out = 0.0
         self.loop = False
@@ -59,6 +60,10 @@ class WaveformView(QWidget):
 
     def set_in_out(self, in_s, out_s):
         self.in_s, self.out_s = in_s, out_s
+        self.update()
+
+    def set_marks(self, marks):
+        self.marks = list(marks or [])
         self.update()
 
     def set_fades(self, fade_in, fade_out, loop=False):
@@ -190,6 +195,13 @@ class WaveformView(QWidget):
         if self.loop:
             p.setPen(QColor("#FACC15"))
             p.drawText(QRectF(xo - 70, top + 2, 64, 16), Qt.AlignRight, "⟲ петля")
+        for m in self.marks:                       # метки: жёлтая линия и флажок с названием
+            xm = self._x(m["t"])
+            if -2 <= xm <= r.width() + 2:
+                p.setPen(QPen(QColor("#FACC15"), 1.5, Qt.DashLine if not m.get("pause") else Qt.SolidLine))
+                p.drawLine(QPointF(xm, top), QPointF(xm, top + h))
+                p.setPen(QColor("#FACC15"))
+                p.drawText(QPointF(xm + 3, top + 12), ("⏸ " if m.get("pause") else "⚑ ") + m.get("text", ""))
         p.setPen(QPen(QColor("#4ADE80"), 2))
         p.drawLine(QPointF(xi, top), QPointF(xi, top + h))
         p.setPen(QPen(QColor("#F87171"), 2))
@@ -567,6 +579,9 @@ def _help_dialog_class():
             ("P", "предпрослушка выбранного трека в наушниках"),
             ("F9", "микшер пульта SQ7: фейдеры, Mute, сцены"),
             ("[ / ]", "поставить IN / OUT выбранного трека в текущее место (репетиция)"),
+            ("M", "поставить метку в текущем месте трека (галочка — автопауза)"),
+            ("Ctrl + F12", "окно суфлёра на второй экран"),
+            ("Ctrl + Shift + N", "ночной режим (красный, приглушённый)"),
             ("Колёсико над волной", "приблизить; Shift+колёсико — сдвинуть; двойной щелчок — весь трек"),
             ("Ctrl + G", "перейти к треку по номеру"),
             ("Ctrl + T", "проверка перед спектаклем"),

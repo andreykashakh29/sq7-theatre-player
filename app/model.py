@@ -62,6 +62,8 @@ class TrackItem:
     loop: bool = False            # зациклить IN–OUT (фон), уводится клавишей F
     fade_others: bool = False     # при запуске плавно увести другой пост
     color: str = None             # цветная метка строки (сцена, акт)
+    marks: list = field(default_factory=list)   # метки в треке: {"t": сек, "text": str, "pause": bool}
+    scene: int = 0                # сцена пульта SQ7, которая вызывается при запуске (0 — нет)
 
     @classmethod
     def from_path(cls, path):
