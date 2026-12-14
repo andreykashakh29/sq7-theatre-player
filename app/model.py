@@ -91,6 +91,7 @@ class Show:
         self.current = 0
         self.path = ""
         self.pads = [None] * PADS        # сэмплер: {"path", "name", "gain_db"}
+        self.notes = ""                  # заметки к спектаклю
 
     @property
     def pl(self) -> Playlist:
@@ -167,7 +168,7 @@ class Show:
                 except ValueError:
                     pass
             pads.append(pd)
-        return {"format": "sq7show", "version": 2, "current": self.current, "pads": pads,
+        return {"format": "sq7show", "version": 2, "current": self.current, "pads": pads, "notes": self.notes,
                 "playlists": [{"name": p.name, "cursor": p.cursor, "tracks": self._tracks_json(p.tracks, base_dir)}
                               for p in self.playlists]}
 
@@ -202,6 +203,7 @@ class Show:
         if not self.playlists:
             self.playlists = [Playlist("Плейлист 1")]
         self.current = min(int(data.get("current", 0)), len(self.playlists) - 1)
+        self.notes = data.get("notes", "")
         self.pads = [None] * PADS
         for k, pd in enumerate((data.get("pads") or [])[:PADS]):
             if pd and pd.get("path"):

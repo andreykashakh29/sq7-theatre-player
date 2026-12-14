@@ -1,4 +1,6 @@
 """Виджеты интерфейса: волна дорожки, панель деки, плейлист, большой отсчёт."""
+import math
+
 import numpy as np
 from PySide6.QtCore import Qt, Signal, QPointF, QRectF
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QFont, QPolygonF
@@ -34,6 +36,7 @@ class WaveformView(QWidget):
         self.in_s = self.out_s = 0.0
         self.pos = 0.0
         self.title = ""
+        self.v0, self.v1 = 0.0, 1.0
         self.fade_in = 0.0
         self.fade_out = 0.0
         self.loop = False
@@ -45,6 +48,7 @@ class WaveformView(QWidget):
     def set_track(self, peaks, rms, dur, in_s, out_s, title):
         self.peaks, self.rms, self.dur = peaks, rms, max(0.001, float(dur))
         self.in_s, self.out_s, self.title = in_s, out_s, title
+        self.v0, self.v1 = 0.0, self.dur          # видимая часть (зум колёсиком)
         self._cache = None
         self.update()
 
@@ -64,20 +68,57 @@ class WaveformView(QWidget):
     def set_pos(self, pos):
         if abs(pos - self.pos) > 1e-3:
             self.pos = pos
+            span = self.v1 - self.v0
+            if self.peaks is not None and span < self.dur - 1e-6 and not (self.v0 <= pos <= self.v1):
+                self._set_view(pos - span * 0.1, pos + span * 0.9)   # при зуме экран едет за курсором
             self.update()
+
+    def zoomed(self):
+        return self.peaks is not None and (self.v1 - self.v0) < self.dur - 1e-6
+
+    def _set_view(self, a, b):
+        span = max(0.5, min(self.dur, b - a))
+        a = max(0.0, min(self.dur - span, a))
+        self.v0, self.v1 = a, a + span
+        self._cache = None
+        self.update()
+
+    def _sec_at(self, x):
+        return self.v0 + (x - 4) / max(1, self.width() - 8) * (self.v1 - self.v0)
+
+    def wheelEvent(self, e):
+        """Колёсико — приблизить/отдалить вокруг курсора мыши; Shift+колёсико — сдвинуть."""
+        if self.peaks is None:
+            return
+        d = e.angleDelta().y() or e.angleDelta().x()
+        span = self.v1 - self.v0
+        if e.modifiers() & Qt.ShiftModifier:
+            shift = -span * 0.15 * (1 if d > 0 else -1)
+            self._set_view(self.v0 + shift, self.v1 + shift)
+        else:
+            c = self._sec_at(e.position().x())
+            k = 0.8 if d > 0 else 1.25
+            self._set_view(c - (c - self.v0) * k, c + (self.v1 - c) * k)
+        e.accept()
+
+    def mouseDoubleClickEvent(self, e):
+        if self.peaks is not None:
+            self._set_view(0.0, self.dur)
 
     def resizeEvent(self, e):
         self._cache = None
         super().resizeEvent(e)
 
     def _x(self, sec):
-        return 4 + (self.width() - 8) * min(1.0, max(0.0, sec / self.dur))
+        return 4 + (self.width() - 8) * (sec - self.v0) / max(1e-6, self.v1 - self.v0)
 
     def _polys(self, top, h):
         """Многоугольники пиков и RMS для каждого канала, по пикселю на точку."""
         w = max(2, self.width() - 8)
         n = len(self.peaks)
-        edges = np.linspace(0, n, w + 1).astype(int)
+        i0 = int(self.v0 / self.dur * n)
+        i1 = max(i0 + 1, int(np.ceil(self.v1 / self.dur * n)))
+        edges = np.linspace(i0, min(n, i1), w + 1).astype(int)
         edges[-1] = n
         starts = np.minimum(edges[:-1], n - 1)
         pk = np.maximum.reduceat(self.peaks, starts, axis=0)
@@ -123,8 +164,8 @@ class WaveformView(QWidget):
                    f"IN {fmt(self.in_s)} · OUT {fmt(self.out_s)}")
         ruler_h = 14
         top, h = head_h + 2, r.height() - head_h - 6 - ruler_h
-        if self._cache is None or self._cache[0] != (r.width(), r.height()):
-            self._cache = ((r.width(), r.height()), self._polys(top, h))
+        if self._cache is None or self._cache[0] != (r.width(), r.height(), self.v0, self.v1):
+            self._cache = ((r.width(), r.height(), self.v0, self.v1), self._polys(top, h))
         p.setPen(Qt.NoPen)
         for cy, peak, rms in self._cache[1]:
             p.setBrush(self.c["peak"])
@@ -154,28 +195,32 @@ class WaveformView(QWidget):
         p.setPen(QPen(QColor("#F87171"), 2))
         p.drawLine(QPointF(xo, top), QPointF(xo, top + h))
         # шкала времени под волной
-        step = next((x for x in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if self.dur / x <= 12), 1200)
+        span = self.v1 - self.v0
+        step = next((x for x in (0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if span / x <= 12), 1200)
         f.setBold(False)
         f.setPointSizeF(7.5)
         p.setFont(f)
         yb = top + h
-        t = 0
-        while t <= self.dur + 1e-6:
+        t = math.floor(self.v0 / step) * step
+        while t <= self.v1 + 1e-6:
             x = self._x(t)
             p.setPen(QPen(QColor("#4B5363"), 1))
             p.drawLine(QPointF(x, yb), QPointF(x, yb + 4))
             p.setPen(QColor("#8B93A3"))
-            if x < r.width() - 30:
-                p.drawText(QPointF(x + 3, yb + 12), fmt(t))
+            if 0 <= x < r.width() - 30:
+                p.drawText(QPointF(x + 3, yb + 12), fmt(t, step < 1))
             t += step
+        if self.zoomed():
+            p.setPen(QColor("#93C5FD"))
+            p.drawText(QRectF(r.width() - 260, yb - 16, 250, 14), Qt.AlignRight,
+                       f"зум ×{self.dur / span:.1f} · двойной щелчок — весь трек")
         p.setPen(QPen(QColor("#FFFFFF"), 2))
         p.drawLine(QPointF(xp, 0), QPointF(xp, r.height()))
 
     def mousePressEvent(self, e):
         if self.peaks is None or e.button() != Qt.LeftButton:
             return
-        sec = (e.position().x() - 4) / max(1, self.width() - 8) * self.dur
-        sec = min(self.dur, max(0.0, sec))
+        sec = min(self.dur, max(0.0, self._sec_at(e.position().x())))
         mods = e.modifiers()
         if mods & Qt.ControlModifier and mods & Qt.ShiftModifier:
             self.outRequested.emit(sec)
@@ -521,6 +566,10 @@ def _help_dialog_class():
             ("F11", "большой отсчёт на весь экран"),
             ("P", "предпрослушка выбранного трека в наушниках"),
             ("F9", "микшер пульта SQ7: фейдеры, Mute, сцены"),
+            ("[ / ]", "поставить IN / OUT выбранного трека в текущее место (репетиция)"),
+            ("Колёсико над волной", "приблизить; Shift+колёсико — сдвинуть; двойной щелчок — весь трек"),
+            ("Ctrl + G", "перейти к треку по номеру"),
+            ("Ctrl + T", "проверка перед спектаклем"),
             ("X", "кроссфейд: выбранный трек нарастает, играющее затихает"),
             ("Щелчок по времени поста", "переключить: осталось / прошло"),
             ("Файл на пост", "перетащить файл прямо на 1 или 2 пост"),

@@ -23,7 +23,7 @@ from .model import Show, AUDIO_EXT
 from .remote import RemoteServer
 from .settings_dialog import SettingsDialog
 from .sq7 import SQ7Link
-from .extras import ExtrasMixin, ExtrasMixin2
+from .extras import ExtrasMixin, ExtrasMixin2, ExtrasMixin3
 from .widgets import (DeckWidget, PlaylistTree, PlaylistTabs, BigCountdown, chip, set_chip, fmt, DECK_COLORS,
                       POST_NAME, POST_SHORT, HelpDialog, app_icon)
 
@@ -56,7 +56,7 @@ class Bridge(QObject):
     sqParam = Signal(int, int, int)
 
 
-class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
+class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, QMainWindow):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
@@ -94,6 +94,7 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
         self._build_ui()
         self._build_extras()
         self._build_extras2()
+        self._build_extras3()
         self._open_audio()
         self.sq = SQ7Link(cfg, on_status=self.bridge.sqStatus.emit, on_log=self.bridge.log.emit,
                           on_param=self.bridge.sqParam.emit)
@@ -1302,6 +1303,7 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
         self.cfg.save()
         self.cache.preload([pd["path"] for pd in self.show_.pads if pd and Path(pd["path"]).exists()])
         self.remember_recent(p)
+        self.daily_backup(p)
         self._check_missing()
         self.refresh_pads()
         self.add_log(f"Открыт спектакль: {Path(p).name}")
@@ -1547,6 +1549,10 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
             self.assign_post(None)
         elif k == Qt.Key_Delete and self.mode == "reh" and fw is self.tree:
             self.delete_current()
+        elif k == Qt.Key_BracketLeft or e.nativeVirtualKey() == 0xDB:
+            self.set_point_here("in")
+        elif k == Qt.Key_BracketRight or e.nativeVirtualKey() == 0xDD:
+            self.set_point_here("out")
         elif (k == Qt.Key_X or e.nativeVirtualKey() == 0x58) and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
             self.crossfade()
         elif self._extra_key(e, k, fw):
@@ -1620,7 +1626,14 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
         if self.big and self.big.isVisible():
             self.big.update_view(sub, clock, red, nxt)
         if self.remote:
-            self.remote.state = {"mode": "Репетиция" if self.mode == "reh" else "Спектакль",
+            posts = []
+            for d in ("A", "B"):
+                sd = self.engine.snapshot(d)
+                td = self.show_.by_uid(sd["uid"]) if sd["loaded"] else None
+                if td and sd["playing"]:
+                    posts.append(f"{POST_NAME[d]}: {td.name} −{fmt(sd['out'] - sd['pos'])}")
+            self.remote.state = {"posts": " · ".join(posts) or "посты свободны",
+                                 "mode": "Репетиция" if self.mode == "reh" else "Спектакль",
                                  "next": f"{self.cursor + 1}. {cur.name}" if cur else "—",
                                  "clock": clock, "red": red, "note": cur.note if cur else ""}
             if not self.remote_lbl.text():
@@ -1635,6 +1648,8 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
             elif self.show_timer.text() and not self.cfg.get("show_start"):
                 self.show_timer.setText("")
             self._extras2_tick(now)
+            if hasattr(self, "show_notes"):
+                self._sync_show_notes()
             for i, tr in enumerate(self.show_.tracks):
                 it = self.tree.topLevelItem(i)
                 if it is None:

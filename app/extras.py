@@ -738,3 +738,156 @@ class ExtrasMixin2:
         self.refresh_playlist()
         self.add_log(f"«{t.name}» → {POST_NAME[d]} (пробел — пуск)")
         self.active = d
+
+
+class ExtrasMixin3:
+    """Версия 0.8: проверка перед спектаклем, клавиши [ ] для IN/OUT, переход к треку,
+    заметки спектакля, ежедневная резервная копия."""
+
+    def _build_extras3(self):
+        mb = self.menuBar()
+        menus = {a.text(): a.menu() for a in mb.actions()}
+        a = QAction("✔ Проверка перед спектаклем…", self)
+        a.setShortcut(QKeySequence("Ctrl+T"))
+        a.triggered.connect(self.preshow_check)
+        menus["Файл"].insertAction(menus["Файл"].actions()[0], a)
+        menus["Файл"].insertSeparator(menus["Файл"].actions()[1])
+        a = QAction("Перейти к треку №…", self)
+        a.setShortcut(QKeySequence("Ctrl+G"))
+        a.triggered.connect(self.goto_track)
+        menus["Плейлист"].addAction(a)
+        # вкладка «Спектакль»: заметки и сводка
+        from PySide6.QtWidgets import QWidget, QVBoxLayout, QPlainTextEdit
+        t = QWidget()
+        v = QVBoxLayout(t)
+        v.addWidget(QLabel("Заметки к спектаклю (состав, особенности площадки, что проверить):"))
+        self.show_notes = QPlainTextEdit()
+        self.show_notes.setPlaceholderText("Например: «2-й акт — микрофон на стойке у кулисы. Проверить батарейки.»")
+        self.show_notes.textChanged.connect(lambda: setattr(self.show_, "notes", self.show_notes.toPlainText()))
+        v.addWidget(self.show_notes, 1)
+        self.show_stats = QLabel("")
+        self.show_stats.setWordWrap(True)
+        self.show_stats.setStyleSheet("color:#C3C9D4;font-size:12px")
+        v.addWidget(self.show_stats)
+        b = QPushButton("✔ Проверка перед спектаклем (Ctrl+T)")
+        b.setStyleSheet("background:#14532D;border-color:#16A34A")
+        b.clicked.connect(self.preshow_check)
+        v.addWidget(b)
+        self.tab_show = t
+        self.tabs.insertTab(self.tabs.indexOf(self.tab_sys), t, "Спектакль")
+
+    def _sync_show_notes(self):
+        txt = getattr(self.show_, "notes", "")
+        if self.show_notes.toPlainText() != txt:
+            self.show_notes.blockSignals(True)
+            self.show_notes.setPlainText(txt)
+            self.show_notes.blockSignals(False)
+        tracks = list(self.show_.all_tracks())
+        total = sum(t.length for t in tracks)
+        posts = sum(1 for t in tracks if t.post)
+        notes = sum(1 for t in tracks if t.note.strip())
+        pads = sum(1 for p in self.show_.pads if p)
+        self.show_stats.setText(f"Плейлистов: {len(self.show_.playlists)} · треков: {len(tracks)} · общая длительность "
+                                f"{fmt(total)} · закреплено за постами: {posts} · с заметками: {notes} · пэдов: {pads}")
+
+    # ---------- проверка
+    def preshow_check(self):
+        """Проверяет всё, что может подвести на спектакле, и показывает список."""
+        import shutil
+        import soundfile as sf
+        ok, warn, bad = [], [], []
+        tracks = list(self.show_.all_tracks())
+        missing, broken = [], []
+        for t in tracks:
+            if not Path(t.path).exists():
+                missing.append(t.name)
+                continue
+            try:
+                with sf.SoundFile(t.path) as f:
+                    f.read(min(4096, f.frames))
+            except Exception:
+                broken.append(t.name)
+        (bad if missing else ok).append(f"Файлы треков: {'не найдено ' + str(len(missing)) + ' — ' + ', '.join(missing[:5]) if missing else 'все ' + str(len(tracks)) + ' на месте'}")
+        if broken:
+            bad.append("Не читаются: " + ", ".join(broken[:5]))
+        elif tracks:
+            ok.append("Все треки открываются")
+        pm = [p["name"] for p in self.show_.pads if p and not Path(p["path"]).exists()]
+        (bad if pm else ok).append("Сэмплер: " + ("нет файлов — " + ", ".join(pm) if pm else "все звуки на месте"))
+        if self.engine.is_alive():
+            kind = "пульт SQ7" if not self.stereo else "стерео (не пульт!)"
+            (ok if not self.stereo else warn).append(f"Звук: {self.engine.device_name} — {kind}")
+        else:
+            bad.append("Звук: устройство вывода не открыто")
+        path = self.sq.path
+        (ok if path in ("wifi", "lan") else warn if path == "usb" else bad).append(
+            "Пульт SQ7: " + {"wifi": "связь по Wi-Fi", "lan": "связь по кабелю", "usb": "только USB-MIDI"}.get(path, "нет связи"))
+        if self.mode != "show":
+            warn.append("Режим «Репетиция»: перед спектаклем переключитесь в «Спектакль» (звук пойдёт в зал)")
+        else:
+            ok.append("Режим «Спектакль»")
+        for d in ("A", "B"):
+            sn = self.engine.snapshot(d)
+            if self.engine.decks[d].mute:
+                warn.append(f"{POST_NAME[d]}: включён Mute")
+            if sn["loaded"] and sn["playing"]:
+                warn.append(f"{POST_NAME[d]}: сейчас что-то играет")
+        if self.master.value() < 80:
+            warn.append(f"Общая громкость всего {self.master.value()}%")
+        try:
+            free = shutil.disk_usage(str(Path.home())).free / 1e9
+            (ok if free > 2 else warn).append(f"Свободно на диске: {free:.1f} ГБ")
+        except Exception:
+            pass
+        if not self.show_.path:
+            warn.append("Спектакль не сохранён в файл (Файл → Сохранить как)")
+        chains = [t.name for t in tracks if t.chain_to and not self.show_.by_uid(t.chain_to)]
+        if chains:
+            warn.append("Цепочки ведут на удалённые треки: " + ", ".join(chains[:5]))
+        lines = ([f"<p style='color:#86EFAC'>✔ {html.escape(x)}</p>" for x in ok]
+                 + [f"<p style='color:#FCD34D'>⚠ {html.escape(x)}</p>" for x in warn]
+                 + [f"<p style='color:#FCA5A5'>✖ {html.escape(x)}</p>" for x in bad])
+        verdict = ("<h3 style='color:#86EFAC'>Можно начинать</h3>" if not bad and not warn else
+                   "<h3 style='color:#FCD34D'>Есть замечания</h3>" if not bad else
+                   "<h3 style='color:#FCA5A5'>Есть проблемы — исправьте до начала</h3>")
+        box = QMessageBox(self)
+        box.setWindowTitle("Проверка перед спектаклем")
+        box.setTextFormat(Qt.RichText)
+        box.setText(verdict + "".join(lines))
+        box.setStandardButtons(QMessageBox.Close)
+        self.add_log(f"Проверка перед спектаклем: проблем {len(bad)}, замечаний {len(warn)}")
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            box.exec()
+        return ok, warn, bad
+
+    # ---------- клавиши и переходы
+    def goto_track(self):
+        n, ok = QInputDialog.getInt(self, "Перейти к треку", "Номер трека:", self.cursor + 1, 1,
+                                    max(1, len(self.show_.tracks)))
+        if ok:
+            self.set_cursor(n - 1)
+
+    def set_point_here(self, which):
+        """[ и ] в репетиции: поставить IN / OUT выбранного трека в текущую позицию его поста."""
+        if self.mode != "reh":
+            return
+        t = self._cur_track()
+        if not t:
+            return
+        for d in ("A", "B"):
+            sn = self.engine.snapshot(d)
+            if sn["uid"] == t.uid and sn["loaded"]:
+                self.set_point_from_wave(d, which, sn["pos"])
+                return
+        self.add_log("Сначала запустите выбранный трек, потом ставьте IN/OUT клавишами [ и ]")
+
+    def daily_backup(self, p):
+        """Раз в день при открытии — резервная копия спектакля в «Версии»."""
+        try:
+            d = self._versions_dir()
+            today = datetime.now().strftime("%Y-%m-%d")
+            if not any(x.name.startswith(today) and "авто" in x.name for x in d.glob("*.sq7show")):
+                import shutil
+                shutil.copy2(p, d / f"{today}_00-00 авто при открытии.sq7show")
+        except Exception:
+            pass

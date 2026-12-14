@@ -20,7 +20,7 @@ input{height:44px;font-size:20px;border-radius:10px;border:1px solid #3A4150;bac
 #st{font-size:13px;text-align:center}
 </style></head><body>
 <div id="st">подключение…</div>
-<div class="n" id="cur">—</div><div class="t" id="clk">0:00</div><div class="note" id="note">—</div>
+<div class="n" id="posts" style="color:#FCD34D">—</div><div class="n" id="cur">—</div><div class="t" id="clk">0:00</div><div class="note" id="note">—</div>
 <button class="go" onclick="c('go')">ENTER — пуск</button>
 <div class="row"><button class="p" onclick="c('pause')">Пауза</button><button class="f" onclick="c('fade')">Увести</button><button class="s" onclick="c('stop')">Стоп</button></div>
 <input id="pin" type="password" inputmode="numeric" placeholder="PIN">
@@ -31,7 +31,7 @@ document.getElementById('pin').oninput=e=>localStorage.setItem('pin',e.target.va
 async function c(x){await fetch('/api/cmd?c='+x+'&pin='+encodeURIComponent(pin()),{method:'POST'});}
 async function poll(){try{const r=await fetch('/api/state?pin='+encodeURIComponent(pin()));
 if(r.status==403){st.textContent='введите PIN';return}const s=await r.json();
-st.textContent='● подключено · '+s.mode;st.style.color='#4ADE80';cur.textContent='Следующий: '+s.next;
+st.textContent='● подключено · '+s.mode;st.style.color='#4ADE80';cur.textContent='Следующий: '+s.next;posts.textContent=s.posts||'';
 clk.textContent=s.clock;clk.style.color=s.red?'#EF4444':'#E8EAED';note.textContent=s.note||'—'}
 catch(e){st.textContent='нет связи с ПК';st.style.color='#F87171'}}
 setInterval(poll,500);poll();
