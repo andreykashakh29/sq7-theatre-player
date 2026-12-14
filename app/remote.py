@@ -14,7 +14,7 @@ body{margin:0;background:#0E1014;color:#E8EAED;font-family:system-ui,sans-serif;
 .n{text-align:center;color:#9AA3B2}
 .note{background:#2A2410;border:1px solid #A16207;border-radius:12px;padding:10px;color:#FEF3C7;font-weight:600}
 button{border:0;border-radius:14px;color:#fff;font-size:20px;font-weight:700;height:72px}
-.go{background:#16A34A;height:96px;font-size:26px}.p{background:#334155}.s{background:#B91C1C}
+.go{background:#16A34A;height:96px;font-size:26px}.p{background:#334155}.s{background:#B91C1C}.f{background:#A16207}
 .row{display:flex;gap:10px}.row button{flex:1}
 input{height:44px;font-size:20px;border-radius:10px;border:1px solid #3A4150;background:#161A21;color:#fff;padding:0 10px}
 #st{font-size:13px;text-align:center}
@@ -22,7 +22,7 @@ input{height:44px;font-size:20px;border-radius:10px;border:1px solid #3A4150;bac
 <div id="st">подключение…</div>
 <div class="n" id="cur">—</div><div class="t" id="clk">0:00</div><div class="note" id="note">—</div>
 <button class="go" onclick="c('go')">ENTER — пуск</button>
-<div class="row"><button class="p" onclick="c('pause')">Пауза</button><button class="s" onclick="c('stop')">Стоп</button></div>
+<div class="row"><button class="p" onclick="c('pause')">Пауза</button><button class="f" onclick="c('fade')">Увести</button><button class="s" onclick="c('stop')">Стоп</button></div>
 <input id="pin" type="password" inputmode="numeric" placeholder="PIN">
 <script>
 const pin=()=>document.getElementById('pin').value||localStorage.getItem('pin')||'';
@@ -79,7 +79,7 @@ class RemoteServer:
                 q = parse_qs(u.query)
                 if u.path == "/api/cmd" and self._pin_ok(q):
                     c = q.get("c", [""])[0]
-                    if c in ("go", "pause", "stop"):
+                    if c in ("go", "pause", "stop", "fade"):
                         srv.commands.put(c)
                         return self._ok('{"ok":true}')
                 self._ok("{}", code=403)

@@ -308,6 +308,7 @@ class Engine:
         self.events = queue.Queue()
         self.shots = []
         self.master = 1.0
+        self.rec_q = None          # запись выхода: очередь блоков стерео-микса
         self.stream = None
         self.channels = 0
         self.device_name = ""
@@ -448,12 +449,15 @@ class Engine:
 
     def _callback(self, outdata, frames, t, status):
         outdata.fill(0)
+        rec = np.zeros((frames, 2), np.float32) if self.rec_q is not None else None
         with self.lock:
             any_solo = any(d.solo for d in self.decks.values())
             for d in self.decks.values():
                 buf = d.render(frames, any_solo)
                 if buf is None:
                     continue
+                if rec is not None:
+                    rec += buf
                 l, r = self.route[d.name]
                 if l < self.channels:
                     outdata[:, l] += buf[:, 0]
@@ -462,16 +466,20 @@ class Engine:
                 if d.ended:
                     d.ended = False
                     self.events.put(("ended", d.name, d.uid))
-            self._mix_shots(outdata, frames)
+            self._mix_shots(outdata, frames, rec)
         if self.master != 1.0:
             outdata *= self.master
         np.clip(outdata, -1.0, 1.0, out=outdata)
+        if rec is not None:
+            self.rec_q.put(np.clip(rec * self.master, -1, 1))
 
-    def _mix_shots(self, outdata, frames):
+    def _mix_shots(self, outdata, frames, rec=None):
         keep = []
         for sh in self.shots:
             chunk = sh.data[sh.pos:sh.pos + frames]
             k = len(chunk)
+            if k and rec is not None:
+                rec[:k] += chunk * sh.gain
             if k and outdata is not None:
                 l, r = self.route[sh.deck]
                 if l < self.channels:
@@ -482,6 +490,28 @@ class Engine:
             if sh.pos < len(sh.data):
                 keep.append(sh)
         self.shots = keep
+
+    def start_recording(self, path):
+        """Записывать то, что звучит (оба поста и сэмплер, стерео) в WAV."""
+        q = queue.Queue()
+        f = sf.SoundFile(str(path), "w", samplerate=self.sr, channels=2, subtype="PCM_24")
+
+        def writer():
+            while True:
+                blk = q.get()
+                if blk is None:
+                    break
+                f.write(blk)
+            f.close()
+        self._rec_thread = threading.Thread(target=writer, daemon=True)
+        self._rec_thread.start()
+        self.rec_q = q
+
+    def stop_recording(self):
+        q, self.rec_q = self.rec_q, None
+        if q is not None:
+            q.put(None)
+            self._rec_thread.join(timeout=3)
 
     def play_shot(self, data, gain, deck="A", pad=None):
         with self.lock:

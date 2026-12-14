@@ -548,3 +548,182 @@ th{{background:#eee}}@media print{{button{{display:none}}}}</style>
         if self.pfl is not None and not self.pfl.snapshot("A")["playing"]:
             self.pfl.close()
             self.pfl, self.pfl_uid = None, None
+
+
+class ExtrasMixin2:
+    """Версия 0.6: кроссфейд, запись выхода, версии спектакля, отсчёт до начала, Mute на пульте."""
+
+    def _build_extras2(self):
+        self.rec_path = None
+        self.rec_started = 0.0
+        mb = self.menuBar()
+        menus = {a.text(): a.menu() for a in mb.actions()}
+        play, filem = menus["Воспроизведение"], menus["Файл"]
+        a = QAction("Кроссфейд к выбранному (X)", self)
+        a.triggered.connect(self.crossfade)
+        play.insertAction(play.actions()[2], a)
+        play.addSeparator()
+        self.act_rec = QAction("● Запись выхода в файл", self)
+        self.act_rec.setCheckable(True)
+        self.act_rec.triggered.connect(self.toggle_record)
+        play.addAction(self.act_rec)
+        a = QAction("Время начала спектакля…", self)
+        a.triggered.connect(self.set_show_start)
+        play.addAction(a)
+        first = filem.actions()[4]
+        a = QAction("Сохранить версию спектакля", self)
+        a.setShortcut(QKeySequence("Ctrl+Shift+V"))
+        a.triggered.connect(self.save_version)
+        filem.insertAction(first, a)
+        self.versions_menu = QMenu("Версии спектакля", self)
+        self.versions_menu.aboutToShow.connect(self._fill_versions)
+        filem.insertMenu(first, self.versions_menu)
+        self.rec_lbl = QLabel("")
+        self.rec_lbl.setStyleSheet("color:#F87171;font-weight:700;background:transparent")
+        h = self._topbar_layout
+        h.insertWidget(h.count() - 2, self.rec_lbl)
+
+    # ---------- кроссфейд
+    def crossfade(self):
+        """X: выбранный трек нарастает, а всё, что играет, одновременно затихает."""
+        t = self._cur_track()
+        if not t or not self.go_guard():
+            return
+        sec = float(self.cfg.get("crossfade_sec", 3.0)) or 3.0
+        deck = t.post if t.post in ("A", "B") else self._free_deck()
+        for d in ("A", "B"):
+            if d != deck:
+                self.engine.fade_out(d, sec)
+        try:
+            self._load_into(deck, t, play=False)
+            self.engine.play(deck, None, fade_in=sec)
+        except Exception as e:
+            self.add_log(f"Кроссфейд: ошибка «{t.name}»: {e}")
+            return
+        self.active = deck
+        if self.mode == "show" and self.show_started is None:
+            self.show_started = time.monotonic()
+        self.add_log(f"Кроссфейд {sec:g} с → «{t.name}» ({POST_NAME[deck]})")
+        if self.cfg.get("auto_advance"):
+            self.set_cursor(self.cursor + 1)
+
+    # ---------- запись
+    def toggle_record(self):
+        if self.engine.rec_q is not None:
+            self.engine.stop_recording()
+            self.add_log(f"Запись остановлена: {self.rec_path}")
+            self.rec_lbl.setText("")
+            self.act_rec.setChecked(False)
+            return
+        base = Path.home() / "Music" / "SQ7 записи"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            self.rec_path = base / f"Запись_{datetime.now():%Y-%m-%d_%H-%M-%S}.wav"
+            self.engine.start_recording(self.rec_path)
+        except Exception as e:
+            QMessageBox.warning(self, "Запись", f"Не удалось начать запись: {e}")
+            self.act_rec.setChecked(False)
+            return
+        self.rec_started = time.monotonic()
+        self.act_rec.setChecked(True)
+        self.add_log(f"Запись выхода: {self.rec_path}")
+
+    # ---------- версии спектакля
+    def _versions_dir(self):
+        from .config import data_dir
+        name = Path(self.show_.path).stem if self.show_.path else "без_названия"
+        d = data_dir() / "versions" / name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def save_version(self):
+        note, ok = QInputDialog.getText(self, "Версия спектакля", "Короткое описание (необязательно):")
+        if not ok:
+            return
+        safe = "".join(c for c in note if c.isalnum() or c in " -_")[:40].strip()
+        p = self._versions_dir() / f"{datetime.now():%Y-%m-%d_%H-%M}{(' ' + safe) if safe else ''}.sq7show"
+        cur = self.show_.path
+        self.show_.save(p)
+        self.show_.path = cur
+        self.add_log(f"Сохранена версия: {p.stem}")
+
+    def _fill_versions(self):
+        self.versions_menu.clear()
+        vs = sorted(self._versions_dir().glob("*.sq7show"), reverse=True)[:20]
+        if not vs:
+            a = self.versions_menu.addAction("— нет сохранённых версий —")
+            a.setEnabled(False)
+        for v in vs:
+            self.versions_menu.addAction(v.stem, lambda v=v: self._restore_version(v))
+
+    def _restore_version(self, v):
+        if self.mode != "reh":
+            QMessageBox.information(self, "Версии", "Вернуть версию можно в режиме «Репетиция».")
+            return
+        if QMessageBox.question(self, "Версии", f"Открыть версию «{v.stem}»? Текущий плейлист будет заменён "
+                                "(сначала сохранится как отдельная версия).") != QMessageBox.Yes:
+            return
+        cur = self.show_.path
+        self.show_.save(self._versions_dir() / f"{datetime.now():%Y-%m-%d_%H-%M-%S} перед возвратом.sq7show")
+        self._load_show(str(v))
+        self.show_.path = cur
+        self.cfg["last_show"] = cur
+        self.add_log(f"Возвращена версия «{v.stem}»")
+
+    # ---------- начало спектакля
+    def set_show_start(self):
+        t, ok = QInputDialog.getText(self, "Начало спектакля", "Время начала (ЧЧ:ММ), пусто — выключить:",
+                                     QLineEdit.Normal, self.cfg.get("show_start", ""))
+        if not ok:
+            return
+        t = t.strip()
+        if t:
+            try:
+                datetime.strptime(t, "%H:%M")
+            except ValueError:
+                QMessageBox.warning(self, "Начало спектакля", "Нужно время в виде 19:00")
+                return
+        self.cfg["show_start"] = t
+        self.cfg.save()
+
+    def _extras2_tick(self, now):
+        if self.engine.rec_q is not None:
+            el = int(now - self.rec_started)
+            self.rec_lbl.setText(f"● ЗАПИСЬ {el // 60}:{el % 60:02d}")
+        st = self.cfg.get("show_start", "")
+        if st and self.show_started is None:
+            n = datetime.now()
+            h, m = map(int, st.split(":"))
+            start = n.replace(hour=h, minute=m, second=0, microsecond=0)
+            left = int((start - n).total_seconds())
+            if -3600 < left:
+                sign = "до начала " if left >= 0 else "начало было "
+                a = abs(left)
+                self.show_timer.setText(f"{sign}{a // 3600}:{a // 60 % 60:02d}:{a % 60:02d}")
+                self.show_timer.setStyleSheet("font-family:Consolas,monospace;font-size:13px;background:transparent;"
+                                              f"color:{'#F59E0B' if 0 <= left < 300 else '#9AA3B2'}")
+
+    def sync_mute(self, d, on):
+        if self.cfg.get("sq_mute_sync") and int(self.cfg.get(f"sq_ch_{d}", 0) or 0):
+            self.sq.mute_input(int(self.cfg[f"sq_ch_{d}"]), on)
+
+    def drop_on_deck(self, d, path):
+        """Файл, брошенный на пост: добавить в конец плейлиста и поставить на этот пост (на паузе)."""
+        if self.mode != "reh":
+            self.add_log("Бросать файлы на пост можно в режиме «Репетиция»")
+            return
+        from .model import TrackItem, AUDIO_EXT
+        if Path(path).suffix.lower() not in AUDIO_EXT:
+            return
+        t = TrackItem.from_path(path)
+        t.post = d
+        self.show_.tracks.append(t)
+        self.watcher.addPath(path)
+        try:
+            self._load_into(d, t, play=False)
+        except Exception as e:
+            self.add_log(f"Не удалось открыть «{t.name}»: {e}")
+        self.cursor = len(self.show_.tracks) - 1
+        self.refresh_playlist()
+        self.add_log(f"«{t.name}» → {POST_NAME[d]} (пробел — пуск)")
+        self.active = d

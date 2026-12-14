@@ -174,3 +174,15 @@ class SQ7Link:
         ok = self.send(bytes([0xB0 | ch, 0x00, bank, 0xC0 | ch, prog]))
         self.on_log(f"MIDI → SQ7: сцена {number}" + ("" if ok else " (не отправлено, нет связи)"))
         return ok
+
+    def mute_input(self, number, on):
+        """Mute входного канала Ip1–Ip48 на пульте (NRPN по протоколу SQ MIDI:
+        MSB 00, LSB = номер−1, Data Entry 00 / 01)."""
+        if not number:
+            return False
+        ch = (int(self.cfg.get("midi_channel", 1)) - 1) & 0x0F
+        lsb = (int(number) - 1) & 0x7F
+        b = 0xB0 | ch
+        ok = self.send(bytes([b, 0x63, 0x00, b, 0x62, lsb, b, 0x06, 0x00, b, 0x26, 0x01 if on else 0x00]))
+        self.on_log(f"MIDI → SQ7: Mute Ip{number} {'вкл' if on else 'выкл'}" + ("" if ok else " (нет связи)"))
+        return ok

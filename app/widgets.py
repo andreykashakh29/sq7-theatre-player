@@ -195,10 +195,13 @@ class DeckWidget(QFrame):
     soloToggled = Signal(bool)
     gainChanged = Signal(float)
     ejectClicked = Signal()
+    fileDropped = Signal(str)
 
     def __init__(self, deck, parent=None):
         super().__init__(parent)
         self.deck = deck
+        self.show_elapsed = False
+        self.setAcceptDrops(True)
         c = self.c = DECK_COLORS[deck]
         self.setObjectName("deck")
         self.setStyleSheet("#deck{background:#12151B;border:1px solid #262B35;border-radius:10px}")
@@ -236,6 +239,10 @@ class DeckWidget(QFrame):
         self.state = QLabel("нет трека")
         self.state.setStyleSheet("color:#9AA3B2;font-size:11px")
         self.state.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.remain.setToolTip("Щелчок — переключить: осталось / прошло")
+        self.remain.setCursor(Qt.PointingHandCursor)
+        self.remain.mousePressEvent = lambda e: (setattr(self, "show_elapsed", not self.show_elapsed),
+                                                 setattr(self, "_last", None))
         tr.addWidget(self.remain)
         tr.addWidget(self.state, 1)
         v.addLayout(tr)
@@ -292,6 +299,16 @@ class DeckWidget(QFrame):
     def set_editable(self, on):
         self.eject.setVisible(on)
 
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        urls = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if urls:
+            e.acceptProposedAction()
+            self.fileDropped.emit(urls[0])
+
     def update_view(self, loaded, playing, pos, out, in_s, name, fading, peak):
         """Обновить время, прогресс и состояние (вызывается часто — меняем только изменившееся)."""
         if not loaded:
@@ -317,9 +334,9 @@ class DeckWidget(QFrame):
         else:
             st = "пауза"
         color = "#EF4444" if red else (self.c["edge"] if playing else "#E8EAED" if not done else "#6B7385")
-        key = (int(left), st, color, name)
+        key = (int(left), int(pos), st, color, name, self.show_elapsed)
         if key != self._last:
-            self.remain.setText("−" + fmt(left))
+            self.remain.setText(fmt(pos) if self.show_elapsed else "−" + fmt(left))
             self.remain.setStyleSheet(f"font-family:Consolas,monospace;font-size:30px;font-weight:700;color:{color}")
             self.state.setText(f"{st}\n{fmt(pos)} / {fmt(out)}")
             fm = self.title.fontMetrics()
@@ -503,6 +520,9 @@ def _help_dialog_class():
             ("0", "снять закрепление"),
             ("F11", "большой отсчёт на весь экран"),
             ("P", "предпрослушка выбранного трека в наушниках"),
+            ("X", "кроссфейд: выбранный трек нарастает, играющее затихает"),
+            ("Щелчок по времени поста", "переключить: осталось / прошло"),
+            ("Файл на пост", "перетащить файл прямо на 1 или 2 пост"),
             ("Home / End", "к первому / последнему треку"),
             ("PageUp / PageDown", "на 10 треков вверх / вниз"),
             ("Ctrl + ← / →", "предыдущий / следующий плейлист"),

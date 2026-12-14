@@ -23,7 +23,7 @@ from .model import Show, AUDIO_EXT
 from .remote import RemoteServer
 from .settings_dialog import SettingsDialog
 from .sq7 import SQ7Link
-from .extras import ExtrasMixin
+from .extras import ExtrasMixin, ExtrasMixin2
 from .widgets import (DeckWidget, PlaylistTree, PlaylistTabs, BigCountdown, chip, set_chip, fmt, DECK_COLORS,
                       POST_NAME, POST_SHORT, HelpDialog, app_icon)
 
@@ -55,7 +55,7 @@ class Bridge(QObject):
     log = Signal(str)
 
 
-class MainWindow(ExtrasMixin, QMainWindow):
+class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
@@ -92,6 +92,7 @@ class MainWindow(ExtrasMixin, QMainWindow):
 
         self._build_ui()
         self._build_extras()
+        self._build_extras2()
         self._open_audio()
         self.sq = SQ7Link(cfg, on_status=self.bridge.sqStatus.emit, on_log=self.bridge.log.emit)
         self.sq.start()
@@ -214,7 +215,9 @@ class MainWindow(ExtrasMixin, QMainWindow):
         self.decks = {}
         for d in ("A", "B"):
             w = DeckWidget(d)
-            w.muteToggled.connect(lambda on, d=d: (self.engine.set_param(d, mute=on), self.add_log(f"{POST_NAME[d]}: Mute {'вкл' if on else 'выкл'}")))
+            w.muteToggled.connect(lambda on, d=d: (self.engine.set_param(d, mute=on), self.sync_mute(d, on),
+                                                   self.add_log(f"{POST_NAME[d]}: Mute {'вкл' if on else 'выкл'}")))
+            w.fileDropped.connect(lambda path, d=d: self.drop_on_deck(d, path))
             w.soloToggled.connect(lambda on, d=d: self.engine.set_param(d, solo=on))
             w.gainChanged.connect(lambda g, d=d: self.engine.set_param(d, gain=g))
             w.ejectClicked.connect(lambda d=d: self.eject(d))
@@ -1516,6 +1519,8 @@ class MainWindow(ExtrasMixin, QMainWindow):
             self.assign_post(None)
         elif k == Qt.Key_Delete and self.mode == "reh" and fw is self.tree:
             self.delete_current()
+        elif (k == Qt.Key_X or e.nativeVirtualKey() == 0x58) and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            self.crossfade()
         elif self._extra_key(e, k, fw):
             pass
         else:
@@ -1552,7 +1557,8 @@ class MainWindow(ExtrasMixin, QMainWindow):
             while not self.remote.commands.empty():
                 c = self.remote.commands.get()
                 self.add_log(f"Телефон: {c}")
-                {"go": lambda: self.start(self.cursor), "pause": self.pause_toggle, "stop": self.stop_all}[c]()
+                {"go": lambda: self.start(self.cursor), "pause": self.pause_toggle, "stop": self.stop_all,
+                 "fade": self.fade_active}[c]()
         # деки
         for d, w in self.decks.items():
             s = self.engine.snapshot(d)
@@ -1598,8 +1604,9 @@ class MainWindow(ExtrasMixin, QMainWindow):
             if self.show_started is not None:
                 el = int(now - self.show_started)
                 self.show_timer.setText(f"спектакль {el // 3600}:{el // 60 % 60:02d}:{el % 60:02d}")
-            elif self.show_timer.text():
+            elif self.show_timer.text() and not self.cfg.get("show_start"):
                 self.show_timer.setText("")
+            self._extras2_tick(now)
             for i, tr in enumerate(self.show_.tracks):
                 it = self.tree.topLevelItem(i)
                 if it is None:
@@ -1608,6 +1615,8 @@ class MainWindow(ExtrasMixin, QMainWindow):
                 if it.text(4) != txt:
                     it.setText(4, txt)
                     it.setForeground(4, QColor(col))
+                    if Path(tr.path).exists():
+                        it.setForeground(2, QColor("#6B7385" if txt == "СЫГРАН" else "#E8EAED"))
                     bg = QColor(col)
                     bg.setAlpha(38 if txt.startswith("ИГРАЕТ") else 18 if txt.startswith("ПАУЗА") else 0)
                     for c in range(self.tree.columnCount()):
@@ -1627,6 +1636,7 @@ class MainWindow(ExtrasMixin, QMainWindow):
             self._session_path().write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
+        self.engine.stop_recording()
         self.engine.close()
         self.sq.stop()
         if self.remote:
