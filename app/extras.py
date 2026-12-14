@@ -141,6 +141,11 @@ class ExtrasMixin:
         self.act_lock.setCheckable(True)
         self.act_lock.setChecked(bool(self.cfg.get("show_seek_lock", False)))
 
+        m = mb.addMenu("Пульт")
+        add(m, "Микшер SQ7: фейдеры, Mute, сцены", self.open_mixer, "F9")
+        add(m, "Вызвать сцену на пульте…", self._ask_scene)
+        add(m, "Переподключиться к пульту", lambda: self.sq.reconnect())
+
         m = mb.addMenu("Вид")
         add(m, "Большой отсчёт (F11)", self.open_big)
         self.act_big_font = add(m, "Крупный шрифт (для тёмной рубки)", self._toggle_big_font)
@@ -153,6 +158,12 @@ class ExtrasMixin:
         add(m, "Открыть папку с журналом ошибок", self.open_data_folder)
         add(m, "Проверить обновления (страница выпусков)", lambda: webbrowser.open(RELEASES_URL))
         add(m, "О программе", self.about)
+
+    def _ask_scene(self):
+        n, ok = QInputDialog.getInt(self, "Сцена SQ7", "Номер сцены (1–300):", int(self.cfg.get("last_scene", 1)), 1, 300)
+        if ok:
+            self.cfg["last_scene"] = n
+            self.sq.recall_scene(n)
 
     # ================================================================== общая громкость
     def _master_changed(self, v):

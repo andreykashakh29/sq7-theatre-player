@@ -53,6 +53,7 @@ QSplitter::handle{background:#0E1014}
 class Bridge(QObject):
     sqStatus = Signal(str)
     log = Signal(str)
+    sqParam = Signal(int, int, int)
 
 
 class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
@@ -94,7 +95,10 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
         self._build_extras()
         self._build_extras2()
         self._open_audio()
-        self.sq = SQ7Link(cfg, on_status=self.bridge.sqStatus.emit, on_log=self.bridge.log.emit)
+        self.sq = SQ7Link(cfg, on_status=self.bridge.sqStatus.emit, on_log=self.bridge.log.emit,
+                          on_param=self.bridge.sqParam.emit)
+        self.mixer = None
+        self.bridge.sqParam.connect(self._sq_param)
         self.sq.start()
         self.remote = None
         if cfg.get("remote_enabled"):
@@ -177,6 +181,11 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
         self._topbar_layout = h
         self.sq_lbl = chip("Пульт: поиск…", "info")
         h.addWidget(self.sq_lbl)
+        b = QPushButton("🎚 Пульт")
+        b.setToolTip("Микшер SQ7: фейдеры, Mute, сцены (F9)")
+        b.setFocusPolicy(Qt.NoFocus)
+        b.clicked.connect(self.open_mixer)
+        h.addWidget(b)
         b = QPushButton("Настройки")
         b.setFocusPolicy(Qt.NoFocus)
         b.clicked.connect(self.open_settings)
@@ -1432,7 +1441,26 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, QMainWindow):
             self.set_mode(self.mode, ask_pin=False, quiet=True)
             self.add_log("Настройки сохранены")
 
+    def open_mixer(self):
+        from .mixer import MixerWindow
+        if self.mixer is None:
+            self.mixer = MixerWindow(self)
+        self.mixer.update_status()
+        self.mixer.show()
+        self.mixer.raise_()
+        self.mixer.activateWindow()
+
+    def _sq_param(self, msb, lsb, value):
+        if self.mixer is not None:
+            self.mixer.on_param(msb, lsb, value)
+        else:
+            # запомнить, чтобы окно сразу показало актуальное
+            self._sq_early = getattr(self, "_sq_early", {})
+            self._sq_early[(msb, lsb)] = value
+
     def _sq_status(self, path):
+        if getattr(self, "mixer", None) is not None:
+            self.mixer.update_status()
         names = {"wifi": ("Пульт SQ7: Wi-Fi", True), "lan": ("Пульт SQ7: кабель", True),
                  "usb": ("Пульт SQ7: USB-MIDI", False), "нет связи": ("Пульт SQ7: нет связи", "bad")}
         text, st = names.get(path, (path, "info"))

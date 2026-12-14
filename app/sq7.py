@@ -15,10 +15,12 @@ except Exception:
 
 
 class SQ7Link:
-    def __init__(self, cfg, on_status=None, on_log=None):
+    def __init__(self, cfg, on_status=None, on_log=None, on_param=None):
         self.cfg = cfg
         self.on_status = on_status or (lambda *a: None)
         self.on_log = on_log or (lambda *a: None)
+        self.on_param = on_param or (lambda *a: None)   # (msb, lsb, value14) — изменения с пульта
+        self._nrpn = {"msb": None, "lsb": None, "vc": 0}
         self.sock = None
         self.usb_port = None
         self.path = "нет связи"        # wifi | lan | usb | нет связи
@@ -134,6 +136,7 @@ class SQ7Link:
                     data = self.sock.recv(1024)
                     if data == b"":
                         raise ConnectionError("closed")
+                    self._parse(data)
                 except socket.timeout:
                     pass
                 except Exception:
@@ -186,3 +189,50 @@ class SQ7Link:
         ok = self.send(bytes([b, 0x63, 0x00, b, 0x62, lsb, b, 0x06, 0x00, b, 0x26, 0x01 if on else 0x00]))
         self.on_log(f"MIDI → SQ7: Mute Ip{number} {'вкл' if on else 'выкл'}" + ("" if ok else " (нет связи)"))
         return ok
+
+    # ---------- микшер: NRPN по протоколу SQ MIDI
+    # Адреса (MSB, LSB): Mute входа Ip N = (0x00, N−1); Mute LR = (0x00, 0x44);
+    # уровень входа Ip N в LR = (0x40, N−1). Значение 14 бит: 0 — фейдер внизу,
+    # 15196 (0x76 0x5C) — 0 дБ в линейной шкале фейдера, 16383 — фейдер вверху.
+    LEVEL_0DB = (0x76 << 7) | 0x5C
+
+    def _nrpn_bytes(self, msb, lsb, vc, vf):
+        ch = (int(self.cfg.get("midi_channel", 1)) - 1) & 0x0F
+        b = 0xB0 | ch
+        return bytes([b, 0x63, msb & 0x7F, b, 0x62, lsb & 0x7F, b, 0x06, vc & 0x7F, b, 0x26, vf & 0x7F])
+
+    def set_mute(self, msb, lsb, on):
+        return self.send(self._nrpn_bytes(msb, lsb, 0, 1 if on else 0))
+
+    def set_level(self, msb, lsb, value14):
+        v = max(0, min(16383, int(value14)))
+        return self.send(self._nrpn_bytes(msb, lsb, v >> 7, v & 0x7F))
+
+    def _parse(self, data):
+        """Разбор входящих NRPN с пульта (CC 99/98/6/38), чтобы окно микшера видело изменения
+        с поверхности пульта или из SQ MixPad."""
+        st = self._nrpn
+        i = 0
+        run = None
+        while i < len(data):
+            b = data[i]
+            if b & 0x80:
+                run = b
+                i += 1
+                continue
+            if run is None or (run & 0xF0) != 0xB0 or i + 1 >= len(data):
+                i += 1
+                continue
+            cc, val = data[i], data[i + 1]
+            i += 2
+            if cc == 0x63:
+                st["msb"] = val
+            elif cc == 0x62:
+                st["lsb"] = val
+            elif cc == 0x06:
+                st["vc"] = val
+            elif cc == 0x26 and st["msb"] is not None and st["lsb"] is not None:
+                try:
+                    self.on_param(st["msb"], st["lsb"], (st["vc"] << 7) | val)
+                except Exception:
+                    pass
