@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "SQ7 Theatre Player"
-VERSION = "0.9"
+VERSION = "1.0"
 
 
 def data_dir() -> Path:
@@ -60,6 +60,7 @@ DEFAULTS = {
     "remote_port": 8080,
     "remote_pin": "4821",
     "last_show": "",
+    "animations": True,            # плавные анимации и подсветка (Вид → Плавные анимации)
 }
 
 

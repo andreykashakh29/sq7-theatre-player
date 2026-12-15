@@ -86,9 +86,6 @@ class ExtrasMixin:
 
     def _build_menu(self):
         mb = self.menuBar()
-        mb.setStyleSheet("QMenuBar{background:#0E1014;color:#C3C9D4} QMenuBar::item:selected{background:#1E232C}"
-                         "QMenu{background:#161A21;color:#E8EAED;border:1px solid #3A4150}"
-                         "QMenu::item:selected{background:#1E3A66}")
 
         def add(menu, text, fn, key=None, tip=None):
             a = QAction(text, self)
@@ -152,6 +149,9 @@ class ExtrasMixin:
         self.act_big_font.setCheckable(True)
         self.act_big_font.setChecked(bool(self.cfg.get("ui_large", False)))
         add(m, "Во весь экран", lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen(), "Ctrl+F11")
+        self.act_anim = add(m, "Плавные анимации и подсветка", self._toggle_animations)
+        self.act_anim.setCheckable(True)
+        self.act_anim.setChecked(bool(self.cfg.get("animations", True)))
 
         m = mb.addMenu("Справка")
         add(m, "Клавиши и приёмы (F1)", lambda: __import__("app.widgets", fromlist=["HelpDialog"]).HelpDialog(self).exec())
@@ -490,6 +490,16 @@ th{{background:#eee}}@media print{{button{{display:none}}}}</style>
     def _toggle_seek_lock(self):
         self.cfg["show_seek_lock"] = self.act_lock.isChecked()
         self.cfg.save()
+
+    def _toggle_animations(self):
+        from . import anim
+        on = self.act_anim.isChecked()
+        self.cfg["animations"] = on
+        self.cfg.save()
+        anim.set_enabled(on)
+        for d in self.decks.values():
+            d._playing_changed(d._playing)
+        self.add_log("Плавные анимации: " + ("вкл" if on else "выкл"))
 
     def _toggle_big_font(self):
         self.cfg["ui_large"] = self.act_big_font.isChecked()
@@ -1016,13 +1026,11 @@ class ExtrasMixin4:
         a.triggered.connect(self.import_from_usb)
         filem.insertAction(first, a)
         # индикатор общего выхода рядом с громкостью
-        self.out_meter = _QBar()
+        from .widgets import LevelMeter
+        self.out_meter = LevelMeter(height=6)
         self.out_meter.setRange(0, 100)
-        self.out_meter.setTextVisible(False)
-        self.out_meter.setFixedSize(60, 6)
+        self.out_meter.setFixedWidth(60)
         self.out_meter.setToolTip("Уровень на выходе программы (оба поста и сэмплер)")
-        self.out_meter.setStyleSheet("QProgressBar{background:#0E1014;border:0;border-radius:3px}"
-                                     "QProgressBar::chunk{background:#22C55E;border-radius:3px}")
         h = self._topbar_layout
         h.insertWidget(h.indexOf(self.wall), self.out_meter)
         # блок «Метки и сцена» во вкладке «Трек»

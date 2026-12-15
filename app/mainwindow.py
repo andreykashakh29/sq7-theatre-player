@@ -24,30 +24,12 @@ from .remote import RemoteServer
 from .settings_dialog import SettingsDialog
 from .sq7 import SQ7Link
 from .extras import ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4
+from . import anim
+from .theme import full_style, btn_style, glow_color, mix
 from .widgets import (DeckWidget, PlaylistTree, PlaylistTabs, BigCountdown, chip, set_chip, fmt, DECK_COLORS,
                       POST_NAME, POST_SHORT, HelpDialog, app_icon)
 
-STYLE = """
-QWidget{background:#0E1014;color:#E8EAED;font-family:'Segoe UI',Inter,sans-serif;font-size:13px}
-QLabel,QCheckBox{background:transparent}
-QCheckBox::indicator{width:16px;height:16px;border:1px solid #6B7385;border-radius:4px;background:#0E1014}
-QCheckBox::indicator:checked{background:#5B8DEF;border-color:#5B8DEF}
-QCheckBox::indicator:disabled{border-color:#3A4150}
-QToolTip{background:#161A21;color:#E8EAED;border:1px solid #3A4150}
-QFrame#card{background:#161A21;border:1px solid #262B35;border-radius:12px}
-QPushButton{background:#1E232C;border:1px solid #3A4150;border-radius:8px;padding:6px 12px;font-weight:600}
-QPushButton:hover{background:#262C37} QPushButton:disabled{color:#5B6170}
-QTabWidget::pane{border:1px solid #262B35;border-radius:10px;background:#161A21}
-QTabBar::tab{background:transparent;padding:7px 12px;color:#C3C9D4;font-weight:600}
-QTabBar::tab:selected{background:#E8EAED;color:#0E1014;border-radius:8px}
-QTreeWidget{background:#161A21;border:1px solid #262B35;border-radius:8px;outline:0}
-QTreeWidget::item:selected{background:#1E3A66;color:#FFFFFF}
-QHeaderView::section{background:#161A21;color:#9AA3B2;border:0;padding:4px}
-QPlainTextEdit,QLineEdit,QSpinBox,QDoubleSpinBox,QComboBox{background:#0E1014;border:1px solid #3A4150;border-radius:6px;padding:4px}
-QSlider::groove:horizontal{height:4px;background:#3A4150;border-radius:2px}
-QSlider::handle:horizontal{background:#E8EAED;width:12px;margin:-5px 0;border-radius:6px}
-QSplitter::handle{background:#0E1014}
-"""
+
 
 
 class Bridge(QObject):
@@ -60,9 +42,10 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
+        anim.set_enabled(cfg.get("animations", True))
         self.setWindowTitle(f"{APP_NAME} — {VERSION}")
         self.resize(1440, 960)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(full_style())
         self.setWindowIcon(app_icon())
         self.setAcceptDrops(True)   # папку можно бросить в любое место окна
         self.show_ = Show()
@@ -136,8 +119,9 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         self.topbar = self._card()
         h = QHBoxLayout(self.topbar)
         h.setContentsMargins(12, 8, 12, 8)
-        t = QLabel(APP_NAME)
-        t.setStyleSheet("font-weight:700;font-size:15px;background:transparent")
+        t = QLabel("<span style='color:#F06595'>●</span><span style='color:#34D399'>●</span> "
+                   f"<b>{APP_NAME}</b>")
+        t.setStyleSheet("font-size:15px;background:transparent;letter-spacing:0.3px")
         h.addWidget(t)
         self.btn_reh = QPushButton("Репетиция")
         self.btn_show = QPushButton("Спектакль")
@@ -150,22 +134,28 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         self.btn_reh.clicked.connect(lambda: self.set_mode("reh"))
         self.btn_show.clicked.connect(lambda: self.set_mode("show"))
         self.btn_pause = QPushButton("⏯  Пауза / пуск")
-        self.btn_pause.setStyleSheet("background:#22C55E;color:#052E14;border:0")
+        self.btn_pause.setStyleSheet(btn_style("play"))
         self.btn_pause.clicked.connect(self.pause_toggle)
         self.btn_fade = QPushButton("◢  Затухание (F)")
-        self.btn_fade.setStyleSheet("background:#3B2F14;color:#FCD34D;border:1px solid #A16207")
+        self.btn_fade.setStyleSheet(btn_style("fade"))
         self.btn_fade.clicked.connect(self.fade_active)
         self.btn_stop = QPushButton("■  Стоп всё")
-        self.btn_stop.setStyleSheet("background:#B91C1C;color:#FFFFFF;border:0")
+        self.btn_stop.setStyleSheet(btn_style("stop"))
         self.btn_stop.clicked.connect(self.stop_all)
-        for b in (self.btn_pause, self.btn_fade, self.btn_stop):
+        for b, kind in ((self.btn_pause, "play"), (self.btn_fade, "fade"), (self.btn_stop, "stop")):
             b.setMinimumHeight(38)
             b.setFocusPolicy(Qt.NoFocus)
+            anim.glow(b, glow_color(kind))
             h.addWidget(b)
+        anim.glow(self.btn_reh, glow_color("reh"))
+        anim.glow(self.btn_show, glow_color("show"))
+        self.btn_reh.setStyleSheet(btn_style("reh", True))
+        self.btn_show.setStyleSheet(btn_style("show", True))
         clk = QVBoxLayout()
         clk.setSpacing(0)
         self.clock = QLabel("0:00")
-        self.clock.setStyleSheet("font-family:Consolas,monospace;font-size:24px;font-weight:700;background:transparent")
+        self.clock.setStyleSheet("font-family:'Cascadia Mono',Consolas,monospace;font-size:24px;font-weight:700;background:transparent")
+        self._clock_style = None
         self.clock_sub = QLabel("нет активного трека")
         self.clock_sub.setStyleSheet("color:#9AA3B2;font-size:11px;background:transparent")
         clk.addWidget(self.clock)
@@ -197,19 +187,21 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         # ---- плашки
         self.reh_banner = QLabel()
         self.reh_banner.setWordWrap(True)
-        self.reh_banner.setStyleSheet("background:#1A1530;border:1px solid #7C3AED;border-radius:10px;padding:8px 12px;color:#DDD6FE")
+        self.reh_banner.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #241A45,stop:1 #15121F);"
+                                      "border:1px solid #6D3FE0;border-radius:12px;padding:8px 14px;color:#DDD6FE")
         v.addWidget(self.reh_banner)
         self.restore_bar = self._card()
-        self.restore_bar.setStyleSheet("#card{background:#10202B;border-color:#38BDF8}")
+        self.restore_bar.setStyleSheet("#card{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #0F2A3A,stop:1 #111821);"
+                                       "border-color:#38BDF8}")
         rh = QHBoxLayout(self.restore_bar)
         self.restore_lbl = QLabel()
         self.restore_lbl.setWordWrap(True)
         self.restore_lbl.setStyleSheet("background:transparent")
         rb = QPushButton("Продолжить с этого места")
-        rb.setStyleSheet("background:#22C55E;color:#052E14;border:0")
-        rb.clicked.connect(lambda: (self.restore_bar.hide(), self.engine.play(self.active)))
+        rb.setStyleSheet(btn_style("play"))
+        rb.clicked.connect(lambda: (anim.slide_visible(self.restore_bar, False), self.engine.play(self.active)))
         rc = QPushButton("Закрыть")
-        rc.clicked.connect(self.restore_bar.hide)
+        rc.clicked.connect(lambda: anim.slide_visible(self.restore_bar, False))
         rh.addWidget(self.restore_lbl, 1)
         rh.addWidget(rb)
         rh.addWidget(rc)
@@ -249,8 +241,9 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         lv.setContentsMargins(0, 0, 0, 0)
         self.note_lbl = QLabel()
         self.note_lbl.setWordWrap(True)
-        self.note_lbl.setStyleSheet("background:#2A2410;border:1px solid #A16207;border-radius:12px;padding:6px 12px;"
-                                    "color:#FEF3C7;font-size:17px;font-weight:700")
+        self.note_lbl.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #33270C,stop:1 #1A1610);"
+                                    "border:1px solid #A16207;border-left:4px solid #F59E0B;border-radius:12px;"
+                                    "padding:6px 12px;color:#FEF3C7;font-size:17px;font-weight:700")
         lv.addWidget(self.note_lbl)
         self.pl_tabs = PlaylistTabs()
         self.pl_tabs.currentChanged.connect(self._switch_playlist)
@@ -273,6 +266,7 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         split.addWidget(left)
         self.tabs = QTabWidget()
         self._build_tabs()
+        self.tabs.currentChanged.connect(lambda i: anim.fade_in(self.tabs.widget(i), 170))
         split.addWidget(self.tabs)
         split.setSizes([900, 520])
         vsplit.addWidget(split)
@@ -305,7 +299,8 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         drop = QLabel("Перетащите папку или файлы прямо на плейлист.\n"
                       "Треки встают по номеру в начале названия: «1», «02», «10» → 1, 2, 10.\n"
                       "Файлы без номера идут в конец по алфавиту.")
-        drop.setStyleSheet("border:2px dashed #4B5363;border-radius:12px;padding:16px;color:#C3C9D4")
+        drop.setStyleSheet("border:2px dashed #3B4559;border-radius:14px;padding:18px;color:#AEB6C4;"
+                           "background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #161B25,stop:1 #12161E)")
         drop.setWordWrap(True)
         v.addWidget(drop)
         g = QGridLayout()
@@ -594,12 +589,14 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         reh = mode == "reh"
         self.btn_reh.setChecked(reh)
         self.btn_show.setChecked(not reh)
-        self.btn_reh.setStyleSheet("QPushButton:checked{background:#7C3AED;color:#FFFFFF;border:0}")
-        self.btn_show.setStyleSheet("QPushButton:checked{background:#DC2626;color:#FFFFFF;border:0}")
-        self.topbar.setStyleSheet("#card{border:1px solid %s}" % ("#7C3AED" if reh else "#DC2626"))
+        target = "#7C3AED" if reh else "#DC2626"
+        anim.color_anim(self, getattr(self, "_accent", target), target, self._paint_accent, ms=420, name="_accent_anim")
         self._apply_route()
         self._update_banner()
-        self.reh_banner.setVisible(reh)
+        if quiet:
+            self.reh_banner.setVisible(reh)
+        else:
+            anim.slide_visible(self.reh_banner, reh)
         for tab in (self.tab_import, self.tab_aud, self.tab_sys):
             self.tabs.setTabVisible(self.tabs.indexOf(tab), reh)
         for w in self.track_edit_widgets:
@@ -617,6 +614,15 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
             self.sq.recall_scene(scene)
         if not quiet:
             self.add_log("Режим: " + ("Репетиция" if reh else "Спектакль"))
+
+    def _paint_accent(self, c):
+        """Рамка верхней панели плавно перетекает в цвет режима."""
+        self._accent = c.name()
+        glow = QColor(c)
+        glow.setAlpha(60)
+        self.topbar.setStyleSheet(
+            "#card{border:1px solid %s;background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(%d,%d,%d,40),"
+            "stop:0.5 #171C26,stop:1 #12161E)}" % (c.name(), glow.red(), glow.green(), glow.blue()))
 
     def _update_banner(self):
         r = self.cfg["route_reh"]
@@ -689,6 +695,7 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         self.pl_tabs.blockSignals(False)
 
     def _switch_playlist(self, k):
+        anim.fade_in(self.tree.viewport(), 160)
         if k < 0 or k >= len(self.show_.playlists) or k == self.show_.current:
             return
         self.show_.pl.cursor = self.cursor
@@ -1632,8 +1639,14 @@ class MainWindow(ExtrasMixin, ExtrasMixin2, ExtrasMixin3, ExtrasMixin4, QMainWin
         else:
             clock, sub = "0:00", "нет активного трека"
         self.clock.setText(clock)
-        self.clock.setStyleSheet("font-family:Consolas,monospace;font-size:24px;font-weight:700;background:transparent;color:%s"
-                                 % ("#EF4444" if red else "#E8EAED"))
+        col = "#EF4444" if red else "#E8EAED"
+        if red and t and s["loaded"] and s["out"] - s["pos"] < 10 and anim.ENABLED:
+            q = int((math.sin(now * 2 * math.pi * 1.2) + 1) * 3)
+            col = mix("#EF4444", "#FFD1D1", q / 6).name()
+        if col != self._clock_style:
+            self._clock_style = col
+            self.clock.setStyleSheet("font-family:'Cascadia Mono',Consolas,monospace;font-size:24px;font-weight:700;"
+                                     "background:transparent;color:" + col)
         self.clock_sub.setText(sub)
         cur = self._cur_track()
         nxt = (f"Дальше: {self.cursor + 1}. {cur.name}" + (f" — {cur.note}" if cur.note.strip() else "")) if cur else ""

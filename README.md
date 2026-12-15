@@ -1,4 +1,4 @@
-# SQ7 Theatre Player 0.9
+# SQ7 Theatre Player 1.0
 
 Программа для Windows: два поста (деки A и B) для театра, работа с пультом Allen & Heath SQ7 и с Audacity.
 
